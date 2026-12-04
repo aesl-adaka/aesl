@@ -41,6 +41,14 @@ wss.on("connection", (ws, req) => {
     if (room.host && room.host.readyState === 1) {
       try { room.host.close(1012, "replaced"); } catch {}
     }
+    // If host token changed (rotated/stopped), drop existing clients so old links stop working.
+    if (room.token && room.token !== token) {
+      for (const c of room.clients) {
+        try { c.close(1008, "session expired"); } catch {}
+      }
+      room.clients.clear();
+    }
+    room.token = token;
     room.host = ws;
     send(ws, { type: "relay-status", role: "host", clients: room.clients.size });
     for (const c of room.clients) send(c, { type: "relay-status", host: true });
@@ -66,11 +74,22 @@ wss.on("connection", (ws, req) => {
     }
   });
 
-  ws.on("close", () => {
+  ws.on("close", (code) => {
     const room = getRoom(session);
     if (ws._pp.role === "host") {
-      if (room.host === ws) room.host = null;
-      for (const c of room.clients) send(c, { type: "relay-status", host: false });
+      if (room.host === ws) {
+        room.host = null;
+        // Stop/app close: drop clients so old session cannot keep controlling/viewing.
+        // On normal host replacement we keep clients (new host will take over).
+        if (code !== 1012) {
+          for (const c of room.clients) {
+            try { c.close(1001, "host disconnected"); } catch {}
+          }
+          room.clients.clear();
+        } else {
+          for (const c of room.clients) send(c, { type: "relay-status", host: false });
+        }
+      }
     } else {
       room.clients.delete(ws);
       if (room.host) send(room.host, { type: "relay-status", role: "host", clients: room.clients.size });
