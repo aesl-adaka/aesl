@@ -767,6 +767,19 @@ code {
   color: var(--gold);
 }
 
+.btn--small {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 0.68rem;
+  letter-spacing: 0.03em;
+}
+
+.inline-form {
+  display: inline;
+  margin: 0;
+}
+
 /* ------------------------------------------------------------
    Tables
    ------------------------------------------------------------ */
@@ -779,6 +792,10 @@ code {
   width: 100%;
   min-width: 980px;
   border-collapse: collapse;
+}
+
+.data-table--payments {
+  min-width: 1180px;
 }
 
 .data-table th {
@@ -901,13 +918,15 @@ code {
 }
 
 .badge--active,
-.badge--success {
+.badge--success,
+.badge--paystack {
   border-color: rgba(74, 222, 128, 0.26);
   background: rgba(74, 222, 128, 0.09);
   color: var(--green);
 }
 
 .badge--trial,
+.badge--paid,
 .badge--pending {
   border-color: rgba(244, 180, 0, 0.26);
   background: rgba(244, 180, 0, 0.09);

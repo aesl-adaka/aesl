@@ -8,6 +8,7 @@ trials, licence keys, and payments without touching the raw API.
 
 from __future__ import annotations
 
+import logging
 from functools import wraps
 
 from django.conf import settings
@@ -32,6 +33,8 @@ from .models import LicenseKey, Payment, Registration
 PAGE_SIZE = 15
 TABS = ("devices", "keys", "payments")
 PAYMENT_STATUSES = {choice[0] for choice in Payment.STATUS_CHOICES}
+
+logger = logging.getLogger(__name__)
 
 
 def staff_required(view_func):
@@ -136,7 +139,9 @@ def _dashboard_context(request: HttpRequest) -> dict:
     keys = LicenseKey.objects.all()
     payments = Payment.objects.all()
 
-    revenue = payments.filter(status="success").aggregate(total=Sum("amount_pesewas"))
+    revenue = payments.filter(status__in=["paid", "success"]).aggregate(
+        total=Sum("amount_pesewas")
+    )
     stats = {
         "devices_total": registrations.count(),
         "devices_active": registrations.filter(active).count(),
@@ -146,6 +151,7 @@ def _dashboard_context(request: HttpRequest) -> dict:
         "keys_usable": keys.filter(expires_at__gt=now).count(),
         "keys_bound": keys.filter(registration__isnull=False).count(),
         "payments_total": payments.count(),
+        "payments_paid": payments.filter(status="paid").count(),
         "payments_success": payments.filter(status="success").count(),
         "revenue_ghs": f"{(revenue['total'] or 0) / 100:,.2f}",
     }
@@ -213,14 +219,19 @@ def _dashboard_context(request: HttpRequest) -> dict:
             records = records.filter(status=status)
         records = records.select_related("license_key").order_by("-created_at")
         filter_options = [
-            ("success", "Success"),
+            ("paid", "Not verified · paid on Paystack"),
+            ("success", "Verified · licence sent"),
             ("pending", "Pending"),
             ("failed", "Failed"),
             ("abandoned", "Abandoned"),
         ]
         search_placeholder = "Search reference, email, or licence key"
         panel_title = "Paystack payments"
-        panel_copy = "Checkout attempts and the licence keys they produced."
+        panel_copy = (
+            "Paystack shows Paid for money it confirmed. A payment stays "
+            "Not verified until you press Verify & send to create the licence "
+            "and email it."
+        )
 
     paginator = Paginator(records, PAGE_SIZE)
     page_obj = paginator.get_page(request.GET.get("page"))
@@ -246,3 +257,103 @@ def dashboard(request: HttpRequest) -> HttpResponse:
     """Overview of trials, licence keys, and payments."""
 
     return render(request, "licensing/dashboard.html", _dashboard_context(request))
+
+
+@staff_required
+@require_POST
+def verify_payment(request: HttpRequest, payment_id: int) -> HttpResponse:
+    """Confirm a payment with Paystack, then issue and email its licence key.
+
+    Staff can use this on ``paid`` records (Paystack already confirmed the
+    money but no licence was issued) and on ``pending`` records when the
+    webhook/callback never arrived. Paystack is always re-checked before a
+    licence is created, unless the record is already marked paid and Paystack
+    cannot be reached.
+    """
+
+    from .paystack import PaystackError, verify_transaction
+    from .views import fulfil_payment, mark_payment_paid, plan_amount_pesewas
+
+    target = reverse("licensing_admin:dashboard") + "?tab=payments"
+
+    payment = Payment.objects.filter(pk=payment_id).first()
+    if payment is None:
+        messages.error(request, "That payment record was not found.")
+        return redirect(target)
+
+    if payment.is_verified:
+        messages.info(
+            request,
+            f"Payment {payment.reference} is already verified "
+            f"(key: {payment.license_key.key}).",
+        )
+        return redirect(target)
+
+    payload = None
+    # Best-effort: confirm with Paystack so we do not issue a key for a bad record.
+    try:
+        payload = verify_transaction(payment.reference)
+    except PaystackError as exc:
+        # If Paystack cannot be reached, only proceed when this record was
+        # already confirmed as paid (e.g. by the webhook).
+        if payment.status != "paid":
+            messages.error(
+                request,
+                f"Could not confirm with Paystack ({exc}). If the Paystack "
+                "dashboard shows this payment as successful, try again once "
+                "Paystack is reachable.",
+            )
+            return redirect(target)
+        messages.warning(
+            request,
+            f"Paystack could not be reached ({exc}); proceeding because the "
+            "record is already marked paid.",
+        )
+
+    if payload is not None:
+        if payload.get("status") != "success":
+            messages.error(
+                request,
+                f"Paystack still reports this payment as "
+                f"'{payload.get('status')}'. Licence was not issued.",
+            )
+            return redirect(target)
+
+        try:
+            paid_amount = int(payload.get("amount") or 0)
+        except (TypeError, ValueError):
+            paid_amount = 0
+        if paid_amount < plan_amount_pesewas(payment.plan):
+            messages.error(
+                request,
+                "The Paystack amount does not match the plan. Licence was not issued.",
+            )
+            return redirect(target)
+
+        payment = mark_payment_paid(payment, payload)
+
+    try:
+        payment = fulfil_payment(payment, payload, send_email=True)
+    except Exception:
+        logger.exception("Manual licence fulfilment failed for %s", payment.reference)
+        messages.error(
+            request,
+            "The payment is confirmed, but creating or emailing the licence "
+            "failed. Press Verify again to retry.",
+        )
+        return redirect(target)
+
+    if getattr(payment, "email_sent", True):
+        messages.success(
+            request,
+            f"Verified. Licence {payment.license_key.key} created and emailed "
+            f"to {payment.email}.",
+        )
+    else:
+        messages.warning(
+            request,
+            f"Verified. Licence {payment.license_key.key} was created, but the "
+            f"email to {payment.email} could not be sent. Share the key with "
+            "the customer manually.",
+        )
+    return redirect(target)

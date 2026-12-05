@@ -280,14 +280,58 @@ def checkout_init(request: HttpRequest) -> JsonResponse:
     )
 
 
-def _fulfil_payment(payment: Payment, payload: dict[str, Any]) -> Payment:
-    """Create a fresh licence key for a verified successful payment."""
+def mark_payment_paid(
+    payment: Payment, payload: dict[str, Any] | None = None
+) -> Payment:
+    """Record that Paystack confirmed the money, without creating a licence.
+
+    The admin console uses this as the trusted "Paid on Paystack" indicator.
+    Licence creation and email delivery are a separate, manual verification step
+    so a delivery/config issue never blocks confirmation of the payment.
+    """
 
     with transaction.atomic():
         locked = Payment.objects.select_for_update().get(pk=payment.pk)
 
         if locked.status == "success" and locked.license_key_id:
             return locked
+
+        locked.status = "paid"
+        locked.paid_at = locked.paid_at or timezone.now()
+        if payload is not None:
+            locked.paystack_reference = str(
+                payload.get("reference") or locked.reference
+            )
+            locked.raw_payload = payload
+        locked.save(
+            update_fields=["status", "paid_at", "paystack_reference", "raw_payload"]
+        )
+        return locked
+
+
+def fulfil_payment(
+    payment: Payment,
+    payload: dict[str, Any] | None = None,
+    *,
+    send_email: bool = True,
+) -> Payment:
+    """Create a fresh licence key for a paid Paystack payment.
+
+    This is the manual "verify & issue licence" step used by staff. It is
+    idempotent: if the payment was already fulfilled, the existing key is kept.
+    """
+
+    with transaction.atomic():
+        locked = Payment.objects.select_for_update().get(pk=payment.pk)
+
+        if locked.status == "success" and locked.license_key_id:
+            return locked
+
+        if payload is not None:
+            locked.paystack_reference = str(
+                payload.get("reference") or locked.reference
+            )
+            locked.raw_payload = payload
 
         now = timezone.now()
         license_key = LicenseKey.objects.create(
@@ -298,20 +342,24 @@ def _fulfil_payment(payment: Payment, payload: dict[str, Any]) -> Payment:
         )
 
         locked.status = "success"
-        locked.paid_at = now
+        locked.paid_at = locked.paid_at or now
         locked.license_key = license_key
-        locked.paystack_reference = str(payload.get("reference") or locked.reference)
-        locked.raw_payload = payload
         locked.save()
 
-    # Commit the licence first. Email must never roll back the payment
-    # or keep the webhook request hanging.
-    _send_license_email(locked, license_key)
+    # Commit the licence first. Email must never roll back the payment.
+    if send_email:
+        # Expose the delivery result to callers that want to report it.
+        locked.email_sent = _send_license_email(locked, license_key)
 
     return locked
 
 
-def _send_license_email(payment: Payment, license_key: LicenseKey) -> None:
+# Backwards-compatible name used by older call sites/tests.
+def _fulfil_payment(payment: Payment, payload: dict[str, Any]) -> Payment:
+    return fulfil_payment(payment, payload, send_email=True)
+
+
+def _send_license_email(payment: Payment, license_key: LicenseKey) -> bool:
     subject = "Your Primus Presenter licence key"
     message = (
         "Thank you for supporting Primus Presenter.\n\n"
@@ -336,6 +384,8 @@ def _send_license_email(payment: Payment, license_key: LicenseKey) -> None:
         logger.exception(
             "Could not email licence key %s to %s", license_key.key, payment.email
         )
+        return False
+    return True
 
 
 @require_GET
@@ -350,7 +400,7 @@ def checkout_callback(request: HttpRequest) -> HttpResponse:
     if payment is None:
         return _json_error("That payment reference was not found.", 404)
 
-    if payment.status != "success":
+    if payment.status not in {"paid", "success"}:
         try:
             payload = verify_transaction(reference)
         except PaystackError as exc:
@@ -360,7 +410,7 @@ def checkout_callback(request: HttpRequest) -> HttpResponse:
             expected = plan_amount_pesewas(payment.plan)
             if int(payload.get("amount") or 0) < expected:
                 return _json_error("The payment amount did not match the plan.", 400)
-            payment = _fulfil_payment(payment, payload)
+            payment = mark_payment_paid(payment, payload)
         else:
             payment.status = "failed"
             payment.raw_payload = payload
@@ -374,6 +424,8 @@ def checkout_callback(request: HttpRequest) -> HttpResponse:
             f"{target}{separator}reference={payment.reference}"
             f"&key={payment.license_key.key}"
         )
+    elif payment.status == "paid":
+        target = f"{target}{separator}reference={payment.reference}&status=paid"
     else:
         target = f"{target}{separator}reference={payment.reference}&status=failed"
 
@@ -425,14 +477,13 @@ def paystack_webhook(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"received": True, "amount_ok": False})
 
     try:
-        _fulfil_payment(payment, data)
+        mark_payment_paid(payment, data)
     except Exception:
-        # Never return 200 if the licence was not saved.
-        logger.exception("Paystack fulfilment failed for %s", reference)
-        return _json_error("Fulfilment failed.", 500)
+        logger.exception("Paystack payment record update failed for %s", reference)
+        return _json_error("Payment record update failed.", 500)
 
-    logger.info("Paystack payment fulfilled: %s (%s)", reference, payment.plan)
-    return JsonResponse({"received": True, "fulfilled": True})
+    logger.info("Paystack payment confirmed: %s (%s)", reference, payment.plan)
+    return JsonResponse({"received": True, "paid": True})
 
 
 @require_GET

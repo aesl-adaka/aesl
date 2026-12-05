@@ -1,7 +1,9 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -46,6 +48,14 @@ class LicensingConsoleTests(TestCase):
             amount_pesewas=10000,
             status="success",
             license_key=cls.key,
+            paid_at=now,
+        )
+        cls.paid_payment = Payment.objects.create(
+            reference="primus_paid_payment",
+            email="buyer@example.com",
+            plan="monthly",
+            amount_pesewas=10000,
+            status="paid",
             paid_at=now,
         )
 
@@ -113,6 +123,140 @@ class LicensingConsoleTests(TestCase):
             {"tab": "devices", "status": "expired"},
         )
         self.assertNotContains(response, "Test workstation")
+
+    def test_payments_tab_separates_paystack_paid_from_verification(self):
+        self.client.force_login(self.staff)
+
+        response = self.client.get(
+            reverse("licensing_admin:dashboard"), {"tab": "payments"}
+        )
+
+        # Paystack's confirmation is its own indicator.
+        self.assertContains(response, "badge--paystack")
+        self.assertContains(response, "primus_paid_payment")
+        # The old "paid" state is shown as not verified, with an action button.
+        self.assertContains(response, "Not verified")
+        self.assertContains(response, "Verify &amp; send")
+        # Verified records have no verify button.
+        self.assertNotContains(
+            response,
+            reverse("licensing_admin:verify-payment", args=[self.payment.pk]),
+        )
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"
+    )
+    @patch("licensing.paystack.verify_transaction")
+    def test_verify_payment_creates_key_and_emails_buyer(self, verify):
+        verify.return_value = {
+            "status": "success",
+            "amount": 10000,
+            "reference": "primus_paid_payment",
+        }
+        self.client.force_login(self.staff)
+
+        response = self.client.post(
+            reverse(
+                "licensing_admin:verify-payment", args=[self.paid_payment.pk]
+            )
+        )
+
+        self.assertRedirects(
+            response,
+            f"{reverse('licensing_admin:dashboard')}?tab=payments",
+        )
+        self.paid_payment.refresh_from_db()
+        self.assertEqual(self.paid_payment.status, "success")
+        self.assertIsNotNone(self.paid_payment.license_key_id)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["buyer@example.com"])
+        self.assertIn(self.paid_payment.license_key.key, mail.outbox[0].body)
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"
+    )
+    @patch("licensing.views.send_mail", side_effect=RuntimeError("smtp down"))
+    @patch("licensing.paystack.verify_transaction")
+    def test_verify_payment_reports_email_failure(self, verify, _send_mail):
+        verify.return_value = {
+            "status": "success",
+            "amount": 10000,
+            "reference": "primus_paid_payment",
+        }
+        self.client.force_login(self.staff)
+
+        with self.assertLogs("licensing.views", level="ERROR"):
+            response = self.client.post(
+                reverse(
+                    "licensing_admin:verify-payment", args=[self.paid_payment.pk]
+                ),
+                follow=True,
+            )
+
+        self.paid_payment.refresh_from_db()
+        self.assertEqual(self.paid_payment.status, "success")
+        self.assertIsNotNone(self.paid_payment.license_key_id)
+        self.assertContains(response, "could not be sent")
+
+    @patch("licensing.paystack.verify_transaction")
+    def test_verify_payment_refuses_unpaid_paystack_record(self, verify):
+        verify.return_value = {"status": "failed", "reference": "primus_paid_payment"}
+        self.client.force_login(self.staff)
+
+        response = self.client.post(
+            reverse(
+                "licensing_admin:verify-payment", args=[self.paid_payment.pk]
+            )
+        )
+
+        self.assertRedirects(
+            response,
+            f"{reverse('licensing_admin:dashboard')}?tab=payments",
+        )
+        self.paid_payment.refresh_from_db()
+        self.assertEqual(self.paid_payment.status, "paid")
+        self.assertIsNone(self.paid_payment.license_key_id)
+        self.assertEqual(len(mail.outbox), 0)
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"
+    )
+    @patch("licensing.paystack.verify_transaction")
+    def test_verify_payment_can_recover_a_pending_checkout(self, verify):
+        pending = Payment.objects.create(
+            reference="primus_pending_payment",
+            email="pending@example.com",
+            plan="yearly",
+            amount_pesewas=96000,
+            status="pending",
+        )
+        verify.return_value = {
+            "status": "success",
+            "amount": 96000,
+            "reference": pending.reference,
+        }
+        self.client.force_login(self.staff)
+
+        self.client.post(
+            reverse("licensing_admin:verify-payment", args=[pending.pk])
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, "success")
+        self.assertIsNotNone(pending.license_key_id)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_verify_payment_is_staff_post_only(self):
+        url = reverse(
+            "licensing_admin:verify-payment", args=[self.paid_payment.pk]
+        )
+
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        self.client.force_login(self.visitor)
+        self.assertEqual(self.client.post(url).status_code, 403)
 
     def test_logout_is_post_only(self):
         self.client.force_login(self.staff)

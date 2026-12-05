@@ -15,4 +15,9 @@ urlpatterns = [
     path("", web_views.dashboard, name="dashboard"),
     path("login/", web_views.licensing_login, name="login"),
     path("logout/", web_views.licensing_logout, name="logout"),
+    path(
+        "payments/<int:payment_id>/verify/",
+        web_views.verify_payment,
+        name="verify-payment",
+    ),
 ]

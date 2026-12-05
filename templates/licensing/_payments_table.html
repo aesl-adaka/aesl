@@ -5,10 +5,12 @@
       <th scope="col">Email</th>
       <th scope="col">Plan</th>
       <th scope="col">Amount</th>
-      <th scope="col">Status</th>
+      <th scope="col">Paystack</th>
+      <th scope="col">Verification</th>
       <th scope="col">Licence key</th>
       <th scope="col">Created</th>
       <th scope="col">Paid</th>
+      <th scope="col">Action</th>
     </tr>
   </thead>
   <tbody>
@@ -26,7 +28,18 @@
         <td><a href="mailto:{{ payment.email }}">{{ payment.email }}</a></td>
         <td><span class="pill pill--plan">{{ payment.get_plan_display }}</span></td>
         <td><span class="amount">GH₵{{ payment.amount_ghs }}</span></td>
-        <td><span class="badge badge--{{ payment.status }}">{{ payment.get_status_display }}</span></td>
+        <td>
+          {% if payment.paystack_paid %}
+            <span class="badge badge--paystack" title="Paystack confirmed this payment">Paid</span>
+          {% elif payment.status == "pending" %}
+            <span class="badge badge--pending">Awaiting</span>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td>
+          <span class="badge badge--{{ payment.status }}">{{ payment.get_status_display }}</span>
+        </td>
         <td>
           {% if payment.license_key %}
             <button class="copy" type="button" data-copy="{{ payment.license_key.key }}" title="Copy licence key {{ payment.license_key.key }}">
@@ -49,10 +62,24 @@
             <span class="muted">Not paid</span>
           {% endif %}
         </td>
+        <td>
+          {% if payment.status == "paid" or payment.status == "pending" %}
+            <form class="inline-form" action="{% url 'licensing_admin:verify-payment' payment.id %}" method="post">
+              {% csrf_token %}
+              <button class="btn btn--small" type="submit" title="Confirm with Paystack, create the licence key, and email it to {{ payment.email }}">
+                {% if payment.status == "paid" %}Verify &amp; send{% else %}Check Paystack{% endif %}
+              </button>
+            </form>
+          {% elif payment.is_verified %}
+            <span class="muted">Done</span>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
       </tr>
     {% empty %}
       <tr>
-        <td colspan="8">
+        <td colspan="10">
           <div class="empty-state">
             <span class="empty-state__icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none">

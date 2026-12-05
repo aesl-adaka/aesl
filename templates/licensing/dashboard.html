@@ -108,7 +108,9 @@
     <article class="stat stat--teal">
       <span class="stat__label">Revenue</span>
       <strong class="stat__value stat__value--money">GH₵{{ stats.revenue_ghs }}</strong>
-      <span class="stat__meta">{{ stats.payments_success }} successful payment{{ stats.payments_success|pluralize }}</span>
+      <span class="stat__meta">
+        {{ stats.payments_success }} verified{% if stats.payments_paid %} · {{ stats.payments_paid }} to verify{% endif %}
+      </span>
     </article>
   </section>
 

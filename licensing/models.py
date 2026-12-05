@@ -161,7 +161,8 @@ class LicenseKey(models.Model):
 class Payment(models.Model):
     STATUS_CHOICES = [
         ("pending", "Pending"),
-        ("success", "Success"),
+        ("paid", "Not verified"),
+        ("success", "Verified (licence sent)"),
         ("failed", "Failed"),
         ("abandoned", "Abandoned"),
     ]
@@ -198,3 +199,19 @@ class Payment(models.Model):
         return (Decimal(self.amount_pesewas) / Decimal(100)).quantize(
             Decimal("0.01")
         )
+
+    @property
+    def paystack_paid(self) -> bool:
+        """True when Paystack has confirmed the money for this payment.
+
+        This is deliberately separate from :attr:`is_verified`: a payment can
+        be confirmed as paid by Paystack while no licence has been issued yet.
+        """
+
+        return self.paid_at is not None or self.status in {"paid", "success"}
+
+    @property
+    def is_verified(self) -> bool:
+        """True once the licence key has been created and handed to the buyer."""
+
+        return self.status == "success" and self.license_key_id is not None
