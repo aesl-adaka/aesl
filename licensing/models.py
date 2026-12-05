@@ -7,6 +7,7 @@ with its fingerprint; later re-registrations can only move the trial start
 
 import secrets
 from datetime import timedelta
+from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
@@ -189,3 +190,11 @@ class Payment(models.Model):
 
     def __str__(self) -> str:
         return f"{self.reference} · {self.plan} · {self.status}"
+
+    @property
+    def amount_ghs(self) -> Decimal:
+        """Return the amount in cedis for display in the staff console."""
+
+        return (Decimal(self.amount_pesewas) / Decimal(100)).quantize(
+            Decimal("0.01")
+        )

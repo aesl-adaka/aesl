@@ -1,0 +1,165 @@
+{% extends "licensing/portal_base.html" %}
+
+{% block title %}Licensing overview · Primus Presenter{% endblock %}
+
+{% block content %}
+<header class="topbar">
+  <div class="topbar__inner">
+    <a class="brand" href="{% url 'licensing_admin:dashboard' %}">
+      <span class="brand-mark" aria-hidden="true">P</span>
+      <span class="brand__copy">
+        <strong>Primus <em>Presenter</em></strong>
+        <span>Licence control</span>
+      </span>
+    </a>
+
+    <nav class="topnav" aria-label="Licensing sections">
+      <a href="?tab=devices" class="topnav__link{% if tab == 'devices' %} is-active{% endif %}">
+        Devices <span class="topnav__count">{{ stats.devices_total }}</span>
+      </a>
+      <a href="?tab=keys" class="topnav__link{% if tab == 'keys' %} is-active{% endif %}">
+        Licence keys <span class="topnav__count">{{ stats.keys_total }}</span>
+      </a>
+      <a href="?tab=payments" class="topnav__link{% if tab == 'payments' %} is-active{% endif %}">
+        Payments <span class="topnav__count">{{ stats.payments_total }}</span>
+      </a>
+    </nav>
+
+    <div class="topbar__actions">
+      <details class="user-menu">
+        <summary>
+          <span class="avatar" aria-hidden="true">{{ request.user.get_username|slice:":1"|upper }}</span>
+          <span class="user-name">{{ request.user.get_full_name|default:request.user.get_username }}</span>
+          <svg class="chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </summary>
+        <div class="user-menu__pop">
+          <span class="menu-label">Signed in as</span>
+          <strong>{{ request.user.get_username }}</strong>
+          <div class="menu-divider"></div>
+          <a class="menu-link" href="{% url 'admin:index' %}">Django admin</a>
+          <form action="{% url 'licensing_admin:logout' %}" method="post">
+            {% csrf_token %}
+            <button class="menu-logout" type="submit">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M15 12H4M8 8l-4 4 4 4M13 5h5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              Sign out
+            </button>
+          </form>
+        </div>
+      </details>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  {% if messages %}
+    <ul class="notices" role="status">
+      {% for message in messages %}
+        <li class="notice notice--{{ message.tags|default:'info' }}">{{ message }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <section class="hero">
+    <div class="hero__copy">
+      <span class="eyebrow"><span class="eyebrow__dot"></span> Licence control center</span>
+      <h1>Licensing overview</h1>
+      <p>Track trials, activations, and Paystack payments for Primus Presenter.</p>
+    </div>
+    <div class="hero__side">
+      <span class="chip">Trial · {{ trial_days }} days</span>
+      <span class="chip {% if paystack_configured %}chip--ok{% else %}chip--warn{% endif %}">
+        <span class="chip__dot"></span>
+        Paystack {% if paystack_configured %}connected{% else %}not configured{% endif %}
+      </span>
+      <span class="chip chip--date">{{ today|date:"D, d M Y" }}</span>
+    </div>
+  </section>
+
+  <section class="stats" aria-label="Licensing metrics">
+    <article class="stat stat--blue">
+      <span class="stat__label">Registered devices</span>
+      <strong class="stat__value">{{ stats.devices_total }}</strong>
+      <span class="stat__meta">Machines that have started a trial</span>
+    </article>
+    <article class="stat stat--green">
+      <span class="stat__label">Active licences</span>
+      <strong class="stat__value">{{ stats.devices_active }}</strong>
+      <span class="stat__meta">Paid keys currently in force</span>
+    </article>
+    <article class="stat stat--gold">
+      <span class="stat__label">On trial</span>
+      <strong class="stat__value">{{ stats.devices_trial }}</strong>
+      <span class="stat__meta">{{ trial_days }}-day evaluation window</span>
+    </article>
+    <article class="stat stat--red">
+      <span class="stat__label">Expired</span>
+      <strong class="stat__value">{{ stats.devices_expired }}</strong>
+      <span class="stat__meta">Devices with no usable licence</span>
+    </article>
+    <article class="stat stat--violet">
+      <span class="stat__label">Licence keys issued</span>
+      <strong class="stat__value">{{ stats.keys_total }}</strong>
+      <span class="stat__meta">{{ stats.keys_usable }} usable · {{ stats.keys_bound }} bound</span>
+    </article>
+    <article class="stat stat--teal">
+      <span class="stat__label">Revenue</span>
+      <strong class="stat__value stat__value--money">GH₵{{ stats.revenue_ghs }}</strong>
+      <span class="stat__meta">{{ stats.payments_success }} successful payment{{ stats.payments_success|pluralize }}</span>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel__head">
+      <div>
+        <h2>{{ panel_title }}</h2>
+        <p>{{ panel_copy }}</p>
+      </div>
+      <span class="count-pill">{{ page_obj.paginator.count }} record{{ page_obj.paginator.count|pluralize }}</span>
+    </div>
+
+    <form class="filters" method="get" role="search">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7"/>
+          <path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <input type="search" name="q" value="{{ query }}" placeholder="{{ search_placeholder }}" autocomplete="off">
+      </label>
+
+      <select name="status" data-auto-submit aria-label="Filter by status">
+        <option value="">All statuses</option>
+        {% for value, label in filter_options %}
+          <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+
+      <button class="btn" type="submit">Apply</button>
+      {% if query or status %}
+        <a class="btn btn--ghost" href="?tab={{ tab }}">Reset</a>
+      {% endif %}
+    </form>
+
+    <div class="table-wrap">
+      {% if tab == "devices" %}
+        {% include "licensing/_devices_table.html" %}
+      {% elif tab == "keys" %}
+        {% include "licensing/_keys_table.html" %}
+      {% else %}
+        {% include "licensing/_payments_table.html" %}
+      {% endif %}
+    </div>
+
+    {% include "licensing/_pagination.html" %}
+  </section>
+
+  <footer class="portal-footer">
+    <span>Primus Presenter licensing · AESL</span>
+    <span>Signed in as <strong>{{ request.user.get_username }}</strong></span>
+  </footer>
+</main>
+{% endblock %}

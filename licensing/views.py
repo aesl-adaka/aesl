@@ -3,7 +3,7 @@
 import json
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -59,7 +59,7 @@ def _parse_datetime(value: Any):
         return None
 
     if timezone.is_naive(parsed):
-        parsed = timezone.make_aware(parsed, dt_timezone.utc)
+        parsed = timezone.make_aware(parsed, UTC)
 
     return parsed
 
@@ -300,15 +300,15 @@ def _fulfil_payment(payment: Payment, payload: dict[str, Any]) -> Payment:
         locked.status = "success"
         locked.paid_at = now
         locked.license_key = license_key
-        locked.paystack_reference = str(
-            payload.get("reference") or locked.reference
-        )
+        locked.paystack_reference = str(payload.get("reference") or locked.reference)
         locked.raw_payload = payload
         locked.save()
 
-        _send_license_email(locked, license_key)
+    # Commit the licence first. Email must never roll back the payment
+    # or keep the webhook request hanging.
+    _send_license_email(locked, license_key)
 
-        return locked
+    return locked
 
 
 def _send_license_email(payment: Payment, license_key: LicenseKey) -> None:
@@ -388,12 +388,14 @@ def paystack_webhook(request: HttpRequest) -> JsonResponse:
     signature = request.headers.get("X-Paystack-Signature")
 
     if not valid_webhook_signature(request.body, signature):
+        logger.warning("Paystack webhook rejected: invalid signature")
         return _json_error("Invalid webhook signature.", 401)
 
     try:
         event = json.loads(request.body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        return _json_error("Invalid webhook body.")
+        logger.warning("Paystack webhook rejected: invalid JSON body")
+        return _json_error("Invalid webhook body.", 400)
 
     if event.get("event") != "charge.success":
         return JsonResponse({"received": True})
@@ -402,28 +404,35 @@ def paystack_webhook(request: HttpRequest) -> JsonResponse:
     reference = str(data.get("reference") or "").strip()
 
     if not reference:
+        logger.warning("Paystack webhook arrived without a reference")
         return JsonResponse({"received": True})
 
     payment = Payment.objects.filter(reference=reference).first()
 
     if payment is None:
-        logger.warning("Paystack webhook for unknown reference %s", reference)
-        return JsonResponse({"received": True})
+        logger.error("Paystack webhook for unknown reference %s", reference)
+        return JsonResponse({"received": True, "found": False})
 
     expected = plan_amount_pesewas(payment.plan)
 
     if int(data.get("amount") or 0) < expected:
-        logger.warning(
-            "Paystack amount mismatch for %s: %s < %s",
+        logger.error(
+            "Paystack amount mismatch for %s: got %s, expected %s",
             reference,
             data.get("amount"),
             expected,
         )
-        return JsonResponse({"received": True})
+        return JsonResponse({"received": True, "amount_ok": False})
 
-    _fulfil_payment(payment, data)
+    try:
+        _fulfil_payment(payment, data)
+    except Exception:
+        # Never return 200 if the licence was not saved.
+        logger.exception("Paystack fulfilment failed for %s", reference)
+        return _json_error("Fulfilment failed.", 500)
 
-    return JsonResponse({"received": True})
+    logger.info("Paystack payment fulfilled: %s (%s)", reference, payment.plan)
+    return JsonResponse({"received": True, "fulfilled": True})
 
 
 @require_GET

@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from frontend.admin_site import admin_site
+
 from .models import LicenseKey, Payment, Registration
 
 
@@ -50,3 +52,14 @@ class PaymentAdmin(admin.ModelAdmin):
     search_fields = ("reference", "email", "paystack_reference")
     list_filter = ("plan", "status")
     readonly_fields = ("raw_payload",)
+
+
+# The project mounts the branded AESL admin site at /admin/, so mirror these
+# registrations there. The default ``admin.site`` registration above remains
+# harmless (and useful if the stock admin is ever mounted).
+for _model, _admin in (
+    (Registration, RegistrationAdmin),
+    (LicenseKey, LicenseKeyAdmin),
+    (Payment, PaymentAdmin),
+):
+    admin_site.register(_model, _admin)

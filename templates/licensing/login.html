@@ -1,0 +1,126 @@
+{% extends "licensing/portal_base.html" %}
+
+{% block title %}Sign in · Primus Presenter licensing{% endblock %}
+{% block body_class %}login-page{% endblock %}
+
+{% block content %}
+<div class="login-shell">
+  <section class="login-brand" aria-label="Primus Presenter licensing">
+    <div class="login-brand__glow" aria-hidden="true"></div>
+    <div class="login-brand__grid" aria-hidden="true"></div>
+
+    <div class="login-brand__content">
+      <div class="login-brand__logo">
+        <span class="brand-mark brand-mark--lg" aria-hidden="true">P</span>
+        <span>PRIMUS <em>PRESENTER</em></span>
+      </div>
+
+      <span class="eyebrow"><span class="eyebrow__dot"></span> Licence control center</span>
+      <h1>Keep every activation <span>in view.</span></h1>
+      <p>
+        Review device trials, licence keys, and Paystack payments from one
+        secure console built for the Primus Presenter team.
+      </p>
+
+      <ul class="login-features">
+        <li><span aria-hidden="true">01</span> Live trial and licence status for every device</li>
+        <li><span aria-hidden="true">02</span> Issued keys, expiry dates, and bound workstations</li>
+        <li><span aria-hidden="true">03</span> Payment history and successful checkout totals</li>
+      </ul>
+
+      <div class="login-brand__stats">
+        <div><strong>{{ trial_days }}</strong><span>day trial</span></div>
+        <div><strong>GH₵{{ monthly_price }}</strong><span>monthly</span></div>
+        <div><strong>GH₵{{ yearly_price }}</strong><span>yearly</span></div>
+      </div>
+    </div>
+
+    <span class="login-brand__foot">AESL · Primus Presenter licensing server</span>
+  </section>
+
+  <section class="login-panel">
+    <div class="login-card">
+      <div class="login-card__head">
+        <span class="eyebrow">Staff access</span>
+        <h2>Sign in</h2>
+        <p>Use your AESL administrator account to continue.</p>
+      </div>
+
+      {% if messages %}
+        <ul class="notices" role="status">
+          {% for message in messages %}
+            <li class="notice notice--{{ message.tags|default:'info' }}">{{ message }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+
+      {% if error %}
+        <div class="notice notice--error" role="alert">{{ error }}</div>
+      {% endif %}
+
+      {% if form.non_field_errors %}
+        <div class="notice notice--error" role="alert">
+          {% for message in form.non_field_errors %}{{ message }}{% endfor %}
+        </div>
+      {% endif %}
+
+      <form method="post" class="login-form" novalidate>
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next }}">
+
+        <div class="field">
+          <label for="id_username">Username</label>
+          <div class="input-wrap">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" stroke="currentColor" stroke-width="1.7"/>
+              <path d="M4.5 20a7.5 7.5 0 0 1 15 0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+            <input
+              type="text"
+              name="username"
+              id="id_username"
+              value="{{ form.username.value|default:'' }}"
+              autocomplete="username"
+              autofocus
+              required
+            >
+          </div>
+          {{ form.username.errors }}
+        </div>
+
+        <div class="field">
+          <label for="id_password">Password</label>
+          <div class="input-wrap">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/>
+              <path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              <circle cx="12" cy="15" r="1.4" fill="currentColor"/>
+            </svg>
+            <input
+              type="password"
+              name="password"
+              id="id_password"
+              autocomplete="current-password"
+              required
+            >
+          </div>
+          {{ form.password.errors }}
+        </div>
+
+        <button class="login-submit" type="submit">
+          Sign in
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </form>
+
+      <p class="login-help">Only accounts marked as staff can open the licensing console.</p>
+    </div>
+
+    <p class="login-panel__foot">
+      © {% now "Y" %} AESL · <a href="/">Back to the website</a>
+    </p>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,81 @@
+<table class="data-table data-table--keys">
+  <thead>
+    <tr>
+      <th scope="col">Licence key</th>
+      <th scope="col">Email</th>
+      <th scope="col">Plan</th>
+      <th scope="col">Status</th>
+      <th scope="col">Expires</th>
+      <th scope="col">Activated</th>
+      <th scope="col">Bound device</th>
+      <th scope="col">Issued</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for key in page_obj %}
+      <tr>
+        <td>
+          <button class="copy copy--key" type="button" data-copy="{{ key.key }}" title="Copy licence key {{ key.key }}">
+            <code>{{ key.key }}</code>
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="9" y="9" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M15 9V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+          </button>
+        </td>
+        <td>
+          {% if key.email %}
+            <a href="mailto:{{ key.email }}">{{ key.email }}</a>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td><span class="pill pill--plan">{{ key.get_plan_display }}</span></td>
+        <td>
+          {% if key.is_usable %}
+            <span class="badge badge--active">Usable</span>
+          {% else %}
+            <span class="badge badge--expired">Expired</span>
+          {% endif %}
+        </td>
+        <td>
+          <span class="date">{{ key.expires_at|date:"d M Y" }}</span>
+          <span class="cell-sub">
+            {% if key.is_usable %}{{ key.expires_at|timeuntil }} left{% else %}Expired{% endif %}
+          </span>
+        </td>
+        <td>
+          {% if key.activated_at %}
+            <span class="date">{{ key.activated_at|date:"d M Y" }}</span>
+          {% else %}
+            <span class="muted">Not activated</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if key.registration %}
+            <span class="cell-title">{{ key.registration.device_name|default:"Unknown device" }}</span>
+            <span class="cell-sub"><code>{{ key.registration.fingerprint|slice:":12" }}…</code></span>
+          {% else %}
+            <span class="muted">Unbound</span>
+          {% endif %}
+        </td>
+        <td><span class="date">{{ key.created_at|date:"d M Y" }}</span></td>
+      </tr>
+    {% empty %}
+      <tr>
+        <td colspan="8">
+          <div class="empty-state">
+            <span class="empty-state__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M14.5 9.5a4.5 4.5 0 1 0-4.1 4.49L12 15.5l2-2 1.5 1.5 2-2-1.6-1.6a4.5 4.5 0 0 0-1.4-1.9Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                <path d="M9.5 15.5 5 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <strong>No licence keys found</strong>
+            <p>Keys appear here after a successful Paystack payment.</p>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>

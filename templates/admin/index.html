@@ -81,12 +81,14 @@
         {% url 'admin:frontend_projectgalleryimage_add' as add_gallery %}
         {% url 'admin:frontend_staff_add' as add_staff %}
         {% url 'admin:frontend_boardmember_add' as add_board %}
+        {% url 'licensing_admin:dashboard' as licensing_console %}
         {% if add_project %}<a class="action-tile" href="{{ add_project }}"><span class="action-tile__icon">&#43;</span><span>New project</span></a>{% endif %}
         {% if add_article %}<a class="action-tile" href="{{ add_article }}"><span class="action-tile__icon">&#9998;</span><span>Write article</span></a>{% endif %}
         {% if add_publication %}<a class="action-tile" href="{{ add_publication }}"><span class="action-tile__icon">&#128196;</span><span>Add publication</span></a>{% endif %}
         {% if add_gallery %}<a class="action-tile" href="{{ add_gallery }}"><span class="action-tile__icon">&#9673;</span><span>Upload image</span></a>{% endif %}
         {% if add_staff %}<a class="action-tile" href="{{ add_staff }}"><span class="action-tile__icon">&#9832;</span><span>Add staff</span></a>{% endif %}
         {% if add_board %}<a class="action-tile" href="{{ add_board }}"><span class="action-tile__icon">&#9733;</span><span>Add board member</span></a>{% endif %}
+        {% if licensing_console %}<a class="action-tile" href="{{ licensing_console }}"><span class="action-tile__icon">&#128273;</span><span>Licence console</span></a>{% endif %}
       </div>
     </div>
 

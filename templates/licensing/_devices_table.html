@@ -1,0 +1,74 @@
+<table class="data-table data-table--devices">
+  <thead>
+    <tr>
+      <th scope="col">Device</th>
+      <th scope="col">Fingerprint</th>
+      <th scope="col">Email</th>
+      <th scope="col">Plan</th>
+      <th scope="col">Status</th>
+      <th scope="col">Trial ends</th>
+      <th scope="col">Licence ends</th>
+      <th scope="col">Last seen</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for registration in page_obj %}
+      <tr>
+        <td>
+          <span class="cell-title">{{ registration.device_name|default:"Unnamed device" }}</span>
+          <span class="cell-sub">Registered {{ registration.created_at|date:"d M Y" }}</span>
+        </td>
+        <td>
+          <button class="copy" type="button" data-copy="{{ registration.fingerprint }}" title="Copy fingerprint {{ registration.fingerprint }}">
+            <code>{{ registration.fingerprint|slice:":12" }}…</code>
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="9" y="9" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M15 9V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+          </button>
+        </td>
+        <td>
+          {% if registration.email %}
+            <a href="mailto:{{ registration.email }}">{{ registration.email }}</a>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td><span class="pill pill--plan">{{ registration.get_plan_display }}</span></td>
+        <td><span class="badge badge--{{ registration.status }}">{{ registration.status|title }}</span></td>
+        <td>
+          <span class="date">{{ registration.trial_ends_at|date:"d M Y" }}</span>
+          {% if registration.status == "trial" %}
+            <span class="cell-sub">{{ registration.trial_ends_at|timeuntil }} left</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if registration.license_expires_at %}
+            <span class="date">{{ registration.license_expires_at|date:"d M Y" }}</span>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td>
+          <span class="date">{{ registration.last_seen_at|date:"d M Y" }}</span>
+          <span class="cell-sub">{{ registration.last_seen_at|timesince }} ago</span>
+        </td>
+      </tr>
+    {% empty %}
+      <tr>
+        <td colspan="8">
+          <div class="empty-state">
+            <span class="empty-state__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <rect x="3.5" y="5" width="17" height="12" rx="2" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M8 21h8M12 17v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <strong>No devices found</strong>
+            <p>Try a different search, or wait for a client to register a trial.</p>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>

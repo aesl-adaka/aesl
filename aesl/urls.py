@@ -6,6 +6,7 @@ from frontend.admin_site import admin_site
 
 urlpatterns = [
     path("admin/", admin_site.urls),
+    path("licensing/", include("licensing.web_urls")),
     path("", include("frontend.urls")),
     path("api/images/", include("media_handle.urls")),
     path("api/", include("frontend.api_urls")),

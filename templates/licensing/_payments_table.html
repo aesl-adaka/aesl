@@ -1,0 +1,70 @@
+<table class="data-table data-table--payments">
+  <thead>
+    <tr>
+      <th scope="col">Reference</th>
+      <th scope="col">Email</th>
+      <th scope="col">Plan</th>
+      <th scope="col">Amount</th>
+      <th scope="col">Status</th>
+      <th scope="col">Licence key</th>
+      <th scope="col">Created</th>
+      <th scope="col">Paid</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for payment in page_obj %}
+      <tr>
+        <td>
+          <button class="copy copy--ref" type="button" data-copy="{{ payment.reference }}" title="Copy reference {{ payment.reference }}">
+            <code>{{ payment.reference|truncatechars:26 }}</code>
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="9" y="9" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M15 9V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+          </button>
+        </td>
+        <td><a href="mailto:{{ payment.email }}">{{ payment.email }}</a></td>
+        <td><span class="pill pill--plan">{{ payment.get_plan_display }}</span></td>
+        <td><span class="amount">GH₵{{ payment.amount_ghs }}</span></td>
+        <td><span class="badge badge--{{ payment.status }}">{{ payment.get_status_display }}</span></td>
+        <td>
+          {% if payment.license_key %}
+            <button class="copy" type="button" data-copy="{{ payment.license_key.key }}" title="Copy licence key {{ payment.license_key.key }}">
+              <code>{{ payment.license_key.key|truncatechars:20 }}</code>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="9" y="9" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M15 9V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+            </button>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td><span class="date">{{ payment.created_at|date:"d M Y" }}</span></td>
+        <td>
+          {% if payment.paid_at %}
+            <span class="date">{{ payment.paid_at|date:"d M Y" }}</span>
+            <span class="cell-sub">{{ payment.paid_at|date:"H:i" }} UTC</span>
+          {% else %}
+            <span class="muted">Not paid</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% empty %}
+      <tr>
+        <td colspan="8">
+          <div class="empty-state">
+            <span class="empty-state__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <rect x="3" y="6" width="18" height="13" rx="2.5" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M3 10h18M7 15h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <strong>No payments found</strong>
+            <p>Checkout attempts will appear here as customers pay.</p>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
