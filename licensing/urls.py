@@ -14,6 +14,11 @@ urlpatterns = [
         views.admin_registrations,
         name="admin-registrations",
     ),
+    path(
+        "admin/reset/",
+        views.admin_reset_device,
+        name="admin-reset",
+    ),
     path("checkout/", views.checkout_init, name="checkout"),
     path(
         "checkout/callback/",

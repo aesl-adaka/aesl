@@ -4,7 +4,7 @@ import json
 import logging
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -66,6 +66,17 @@ def _parse_datetime(value: Any):
 
 def _normalize_key(value: Any) -> str:
     return str(value or "").strip().upper()
+
+
+def _admin_authorized(request: HttpRequest) -> bool:
+    configured_key = str(getattr(settings, "ADMIN_API_KEY", "")).strip()
+    provided_key = request.headers.get("X-Admin-Key", "").strip()
+
+    return bool(
+        configured_key
+        and provided_key
+        and secrets.compare_digest(provided_key, configured_key)
+    )
 
 
 def _sync_license(registration: Registration) -> None:
@@ -249,14 +260,7 @@ def activate_license(request: HttpRequest) -> JsonResponse:
 
 @require_GET
 def admin_registrations(request: HttpRequest) -> JsonResponse:
-    configured_key = settings.ADMIN_API_KEY.strip()
-    provided_key = request.headers.get("X-Admin-Key", "").strip()
-
-    if (
-        not configured_key
-        or not provided_key
-        or not secrets.compare_digest(provided_key, configured_key)
-    ):
+    if not _admin_authorized(request):
         return _json_error("Owner access denied.", 403)
 
     registrations = [
@@ -265,6 +269,54 @@ def admin_registrations(request: HttpRequest) -> JsonResponse:
     ]
 
     return JsonResponse({"registrations": registrations})
+
+
+@csrf_exempt
+@require_POST
+def admin_reset_device(request: HttpRequest) -> JsonResponse:
+    """Owner-only: clear a device's licence and restart its trial.
+
+    The normal desktop flow never exposes this. It exists for testing the trial
+    and for support staff who need to release a workstation from a key.
+    """
+
+    if not _admin_authorized(request):
+        return _json_error("Owner access denied.", 403)
+
+    body = _parse_body(request)
+    fingerprint = str(body.get("fingerprint") or "").strip()
+
+    if not fingerprint:
+        return _json_error("A device fingerprint is required.")
+
+    registration = Registration.objects.filter(fingerprint=fingerprint).first()
+
+    if registration is None:
+        return _json_error("That device is not registered.", 404)
+
+    raw_minutes = body.get("minutes")
+
+    if raw_minutes in (None, ""):
+        duration = trial_duration()
+    else:
+        try:
+            minutes = int(raw_minutes)
+        except (TypeError, ValueError):
+            return _json_error("Trial minutes must be a whole number.")
+
+        if minutes <= 0:
+            return _json_error("Trial minutes must be greater than zero.")
+
+        duration = timedelta(minutes=minutes)
+
+    revoked_keys = registration.reset_to_trial(duration)
+
+    return JsonResponse(
+        {
+            "registration": registration.registration_payload(),
+            "revoked_keys": [key.key for key in revoked_keys],
+        }
+    )
 
 
 @csrf_exempt
@@ -616,6 +668,8 @@ def health(request: HttpRequest) -> JsonResponse:
         {
             "status": "ok",
             "trial_days": settings.TRIAL_DAYS,
+            "trial_minutes": getattr(settings, "TRIAL_MINUTES", 0),
+            "license_minutes": getattr(settings, "LICENSE_MINUTES", 0),
             "paystack_configured": bool(settings.PAYSTACK_SECRET_KEY),
             "admin_configured": bool(settings.ADMIN_API_KEY),
         }

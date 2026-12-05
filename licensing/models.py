@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -91,6 +92,46 @@ class Registration(models.Model):
         self.plan = license_key.plan
         if license_key.email and not self.email:
             self.email = license_key.email
+
+    def reset_to_trial(self, duration: timedelta) -> list["LicenseKey"]:
+        """Clear this device's licence and start a fresh trial.
+
+        Any key that could still licence the device is revoked and unbound
+        first, so the desktop cannot immediately re-activate it. The key rows
+        are kept for payment history and are returned to the caller so staff
+        can see (and re-issue) them.
+        """
+
+        now = timezone.now()
+        keys = list(
+            LicenseKey.objects.filter(
+                Q(registration=self) | Q(key=self.license_key)
+            ).distinct()
+        )
+
+        if keys:
+            LicenseKey.objects.filter(
+                id__in=[key.id for key in keys]
+            ).update(expires_at=now, registration=None)
+
+        self.trial_started_at = now
+        self.trial_ends_at = now + duration
+        self.license_key = ""
+        self.license_expires_at = None
+        self.plan = "trial"
+        self.last_seen_at = now
+        self.save(
+            update_fields=[
+                "trial_started_at",
+                "trial_ends_at",
+                "license_key",
+                "license_expires_at",
+                "plan",
+                "last_seen_at",
+            ]
+        )
+
+        return keys
 
     def registration_payload(self) -> dict:
         return {

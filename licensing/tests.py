@@ -2,10 +2,12 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timedelta
+from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core import mail
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -489,3 +491,188 @@ class LicenceTermTests(TestCase):
         payload = response.json()
         self.assertEqual(payload["status"], "expired")
         self.assertIsNotNone(payload["license_expires_at"])
+
+
+class ResetLicenceCommandTests(TestCase):
+    """Staff can send one device back to a short trial for testing."""
+
+    def test_reset_revokes_the_key_and_starts_a_minute_trial(self):
+        now = timezone.now()
+        registration = Registration.objects.create(
+            fingerprint="fp-reset",
+            device_name="Reset workstation",
+            email="owner@example.com",
+            trial_started_at=now - timedelta(days=60),
+            trial_ends_at=now - timedelta(days=30),
+            license_key="PRIMUS-RESE-TRES-TRES-TRES",
+            license_expires_at=now + timedelta(days=20),
+            plan="monthly",
+        )
+        key = LicenseKey.objects.create(
+            key=registration.license_key,
+            email="owner@example.com",
+            plan="monthly",
+            expires_at=now + timedelta(days=20),
+            activated_at=now - timedelta(days=10),
+            registration=registration,
+        )
+
+        before = timezone.now()
+        call_command(
+            "reset_licence",
+            fingerprint=[registration.fingerprint],
+            minutes=10,
+            stdout=StringIO(),
+        )
+
+        registration.refresh_from_db()
+        key.refresh_from_db()
+
+        self.assertEqual(registration.license_key, "")
+        self.assertIsNone(registration.license_expires_at)
+        self.assertEqual(registration.plan, "trial")
+        self.assertAlmostEqual(
+            (registration.trial_ends_at - before).total_seconds(), 600, delta=5
+        )
+
+        self.assertIsNone(key.registration)
+        self.assertLessEqual(key.expires_at, timezone.now())
+
+        # The desktop's next validate call must clear the old licence locally
+        # and receive the fresh ten-minute trial window.
+        response = self.client.post(
+            reverse("licensing:validate"),
+            data=json.dumps(
+                {
+                    "fingerprint": registration.fingerprint,
+                    "license_key": key.key,
+                }
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["license_key"], "")
+        self.assertIsNone(payload["license_expires_at"])
+        self.assertEqual(payload["plan"], "trial")
+        self.assertEqual(payload["status"], "trial")
+
+
+@override_settings(ADMIN_API_KEY="owner-secret", TRIAL_MINUTES=10)
+class AdminResetApiTests(TestCase):
+    """The in-app owner tools can clear a licence and restart a short trial."""
+
+    def setUp(self):
+        now = timezone.now()
+        self.registration = Registration.objects.create(
+            fingerprint="fp-api-reset",
+            device_name="API workstation",
+            email="api@example.com",
+            trial_started_at=now - timedelta(days=60),
+            trial_ends_at=now - timedelta(days=30),
+            license_key="PRIMUS-APIR-ESET-APIR-ESET",
+            license_expires_at=now + timedelta(days=20),
+            plan="monthly",
+        )
+        self.key = LicenseKey.objects.create(
+            key=self.registration.license_key,
+            email="api@example.com",
+            plan="monthly",
+            expires_at=now + timedelta(days=20),
+            activated_at=now - timedelta(days=10),
+            registration=self.registration,
+        )
+
+    def _reset(self, **overrides):
+        body = {"fingerprint": self.registration.fingerprint, "minutes": 10}
+        body.update(overrides)
+
+        return self.client.post(
+            reverse("licensing:admin-reset"),
+            data=json.dumps(body),
+            content_type="application/json",
+            HTTP_X_ADMIN_KEY="owner-secret",
+        )
+
+    def test_rejects_missing_or_wrong_owner_key(self):
+        url = reverse("licensing:admin-reset")
+        body = json.dumps(
+            {"fingerprint": self.registration.fingerprint, "minutes": 10}
+        )
+
+        self.assertEqual(
+            self.client.post(
+                url, data=body, content_type="application/json"
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                url,
+                data=body,
+                content_type="application/json",
+                HTTP_X_ADMIN_KEY="wrong",
+            ).status_code,
+            403,
+        )
+
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.plan, "monthly")
+
+    def test_resets_device_to_a_ten_minute_trial(self):
+        before = timezone.now()
+
+        response = self._reset()
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["registration"]["license_key"], "")
+        self.assertEqual(payload["registration"]["plan"], "trial")
+        self.assertEqual(payload["registration"]["status"], "trial")
+        self.assertEqual(payload["revoked_keys"], [self.key.key])
+
+        self.registration.refresh_from_db()
+        self.key.refresh_from_db()
+
+        self.assertIsNone(self.registration.license_expires_at)
+        self.assertAlmostEqual(
+            (self.registration.trial_ends_at - before).total_seconds(),
+            600,
+            delta=5,
+        )
+        self.assertIsNone(self.key.registration)
+        self.assertLessEqual(self.key.expires_at, timezone.now())
+
+        follow_up = self.client.post(
+            reverse("licensing:validate"),
+            data=json.dumps(
+                {
+                    "fingerprint": self.registration.fingerprint,
+                    "license_key": self.key.key,
+                }
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(follow_up.status_code, 200)
+        self.assertEqual(follow_up.json()["plan"], "trial")
+        self.assertEqual(follow_up.json()["license_key"], "")
+
+    def test_uses_configured_minutes_when_omitted(self):
+        response = self._reset(minutes=None)
+
+        self.assertEqual(response.status_code, 200)
+
+        self.registration.refresh_from_db()
+        remaining = (
+            self.registration.trial_ends_at - timezone.now()
+        ).total_seconds()
+        self.assertAlmostEqual(remaining, 600, delta=10)
+
+    def test_rejects_unknown_device(self):
+        self.assertEqual(self._reset(fingerprint="missing").status_code, 404)
+
+    def test_rejects_invalid_minutes(self):
+        self.assertEqual(self._reset(minutes=0).status_code, 400)
+        self.assertEqual(self._reset(minutes="abc").status_code, 400)
