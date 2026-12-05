@@ -1,5 +1,6 @@
 from pathlib import Path
-from decouple import Csv, config
+
+from decouple import config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -36,6 +37,7 @@ INSTALLED_APPS = [
     # Your apps
     "frontend",
     "media_handle",
+    "licensing",
     # Third-party
     "django_browser_reload",
     "rest_framework",
@@ -78,10 +80,6 @@ MIDDLEWARE = [
     "django_browser_reload.middleware.BrowserReloadMiddleware",
 ]
 
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "https://katalma.vercel.app",
-]
 
 ROOT_URLCONF = "aesl.urls"
 
@@ -266,3 +264,100 @@ SECURE_SSL_REDIRECT = not DEBUG  # Only in production
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")  # Recommended for Vercel
+
+# ==========================
+# PRIMUS PRESENTER LICENSING
+# ==========================
+
+TRIAL_DAYS = config("PRIMUS_TRIAL_DAYS", default=30, cast=int)
+MONTHLY_PRICE_PESEWAS = config("PRIMUS_MONTHLY_PESEWAS", default=10000, cast=int)
+YEARLY_PRICE_PESEWAS = config("PRIMUS_YEARLY_PESEWAS", default=96000, cast=int)
+
+PAYSTACK_SECRET_KEY = config("PAYSTACK_SECRET_KEY", default="")
+PAYSTACK_PUBLIC_KEY = config("PAYSTACK_PUBLIC_KEY", default="")
+PAYSTACK_BASE_URL = config("PAYSTACK_BASE_URL", default="https://api.paystack.co")
+
+PAYMENT_CALLBACK_URL = config(
+    "PRIMUS_PAYMENT_CALLBACK_URL",
+    default="https://primuspresenter.vercel.app/?payment=success",
+)
+ADMIN_API_KEY = config("PRIMUS_ADMIN_API_KEY", default="")
+SITE_URL = config("PRIMUS_SITE_URL", default="https://primuspresenter.vercel.app")
+
+# --- Email (licence key delivery) -----------------------------------------
+
+EMAIL_BACKEND = config(
+    "DJANGO_EMAIL_BACKEND",
+    default="django.core.mail.backends.console.EmailBackend",
+)
+EMAIL_HOST = config("DJANGO_EMAIL_HOST", default="")
+EMAIL_PORT = config("DJANGO_EMAIL_PORT", default=587, cast=int)
+EMAIL_HOST_USER = config("DJANGO_EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = config("DJANGO_EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = config("DJANGO_EMAIL_USE_TLS", default=True, cast=bool)
+DEFAULT_FROM_EMAIL = config(
+    "PRIMUS_FROM_EMAIL",
+    default="Primus Presenter <christianowusu44@gmail.com>",
+)
+
+
+# --- CORS / CSRF -----------------------------------------------------------
+# Keep existing AESL frontends and add Primus clients.
+#
+def _origins(value):
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    cleaned = []
+    for item in items:
+        origin = str(item).strip().strip('"').strip("'").strip()
+        if not origin:
+            continue
+        if not origin.startswith(("http://", "https://")):
+            origin = "https://" + origin.lstrip("/")
+        cleaned.append(origin)
+    return cleaned
+
+
+AESL_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "https://katalma.vercel.app",
+]
+
+PRIMUS_CORS_ORIGINS = _origins(
+    config(
+        "PRIMUS_CORS_ORIGINS",
+        default=(
+            "https://primuspresenter.app,"
+            "https://www.primuspresenter.app,"
+            "https://primuspresenter.vercel.app,"
+            "https://primuspresenter-remote.vercel.app,"
+            "http://tauri.localhost,"
+            "https://tauri.localhost"
+        ),
+    )
+)
+
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys(AESL_CORS_ORIGINS + PRIMUS_CORS_ORIGINS))
+
+CORS_ALLOW_HEADERS = [
+    "accept",
+    "authorization",
+    "content-type",
+    "x-admin-key",
+]
+CORS_ALLOW_METHODS = ["GET", "POST", "OPTIONS"]
+
+CSRF_TRUSTED_ORIGINS = _origins(
+    config(
+        "PRIMUS_CSRF_ORIGINS",
+        default=(
+            "https://aesl.com.gh,"
+            "https://www.aesl.com.gh,"
+            "https://primuspresenter.app,"
+            "https://primuspresenter.vercel.app,"
+            "https://primuspresenter-remote.vercel.app"
+        ),
+    )
+)
+
+
+USE_X_FORWARDED_HOST = True

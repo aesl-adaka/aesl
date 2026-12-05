@@ -1,0 +1,191 @@
+"""Database models for trial registration, licence keys, and Paystack payments.
+
+The server is the authority on when a trial started. A machine registers once
+with its fingerprint; later re-registrations can only move the trial start
+*earlier*, never later, so deleting local files cannot reset the 30 days.
+"""
+
+import secrets
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PLAN_CHOICES = [
+    ("trial", "Trial"),
+    ("monthly", "Monthly"),
+    ("yearly", "Yearly"),
+]
+
+
+def generate_license_key() -> str:
+    """Return a human-readable key such as PRIMUS-ABCD-EFGH-JKLM-NPQR."""
+
+    groups = [
+        "".join(secrets.choice(KEY_ALPHABET) for _ in range(4)) for _ in range(4)
+    ]
+    return "PRIMUS-" + "-".join(groups)
+
+
+def plan_duration(plan: str) -> timedelta:
+    if plan == "yearly":
+        return timedelta(days=365)
+    return timedelta(days=30)
+
+
+def plan_amount_pesewas(plan: str) -> int:
+    if plan == "yearly":
+        return settings.YEARLY_PRICE_PESEWAS
+    return settings.MONTHLY_PRICE_PESEWAS
+
+
+class Registration(models.Model):
+    """One row per machine fingerprint."""
+
+    fingerprint = models.CharField(max_length=128, unique=True)
+    device_name = models.CharField(max_length=200, blank=True)
+    email = models.EmailField(blank=True)
+    plan = models.CharField(max_length=16, choices=PLAN_CHOICES, default="trial")
+    trial_started_at = models.DateTimeField()
+    trial_ends_at = models.DateTimeField()
+    license_key = models.CharField(max_length=64, blank=True, db_index=True)
+    license_expires_at = models.DateTimeField(null=True, blank=True)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.device_name or 'Unknown device'} · {self.fingerprint[:12]}"
+
+    @property
+    def status(self) -> str:
+        now = timezone.now()
+
+        if self.license_expires_at and self.license_expires_at > now:
+            return "active"
+        if self.trial_ends_at > now:
+            return "trial"
+        return "expired"
+
+    def apply_license(self, license_key: "LicenseKey") -> None:
+        self.license_key = license_key.key
+        self.license_expires_at = license_key.expires_at
+        self.plan = license_key.plan
+        if license_key.email and not self.email:
+            self.email = license_key.email
+
+    def registration_payload(self) -> dict:
+        return {
+            "fingerprint": self.fingerprint,
+            "device_name": self.device_name,
+            "trial_started_at": self.trial_started_at.isoformat(),
+            "trial_ends_at": self.trial_ends_at.isoformat(),
+            "license_key": self.license_key,
+            "license_expires_at": (
+                self.license_expires_at.isoformat()
+                if self.license_expires_at
+                else None
+            ),
+            "plan": self.plan,
+            "status": self.status,
+        }
+
+    def admin_payload(self) -> dict:
+        return {
+            "fingerprint": self.fingerprint,
+            "device_name": self.device_name,
+            "email": self.email,
+            "plan": self.plan,
+            "status": self.status,
+            "trial_started_at": self.trial_started_at.isoformat(),
+            "trial_ends_at": self.trial_ends_at.isoformat(),
+            "license_expires_at": (
+                self.license_expires_at.isoformat()
+                if self.license_expires_at
+                else None
+            ),
+            "last_seen_at": self.last_seen_at.isoformat(),
+            "created_at": self.created_at.isoformat(),
+        }
+
+
+class LicenseKey(models.Model):
+    """A key created after a successful Paystack payment.
+
+    Keys are unbound until the customer pastes one into the desktop app. Every
+    payment creates a fresh key, which is how renewals rotate the credential.
+    """
+
+    key = models.CharField(
+        max_length=64, unique=True, default=generate_license_key
+    )
+    email = models.EmailField(blank=True)
+    plan = models.CharField(max_length=16, choices=PLAN_CHOICES, default="monthly")
+    expires_at = models.DateTimeField()
+    activated_at = models.DateTimeField(null=True, blank=True)
+    registration = models.ForeignKey(
+        Registration,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="license_keys",
+    )
+    payment_reference = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return self.key
+
+    @property
+    def is_usable(self) -> bool:
+        return self.expires_at > timezone.now()
+
+    def activation_payload(self) -> dict:
+        return {
+            "license_key": self.key,
+            "license_expires_at": self.expires_at.isoformat(),
+            "plan": self.plan,
+            "status": "active",
+        }
+
+
+class Payment(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("success", "Success"),
+        ("failed", "Failed"),
+        ("abandoned", "Abandoned"),
+    ]
+
+    reference = models.CharField(max_length=120, unique=True)
+    email = models.EmailField()
+    plan = models.CharField(max_length=16, choices=PLAN_CHOICES)
+    amount_pesewas = models.PositiveIntegerField()
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default="pending"
+    )
+    license_key = models.OneToOneField(
+        LicenseKey,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="payment",
+    )
+    paystack_reference = models.CharField(max_length=120, blank=True)
+    raw_payload = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.reference} · {self.plan} · {self.status}"
