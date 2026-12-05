@@ -326,7 +326,7 @@ PRIMUS_CORS_ORIGINS = _origins(
     config(
         "PRIMUS_CORS_ORIGINS",
         default=(
-            "https://primuspresenter.app,"
+            "https://primuspresenter.com,"
             "https://www.primuspresenter.app,"
             "https://primuspresenter.vercel.app,"
             "https://primuspresenter-remote.vercel.app,"
