@@ -39,6 +39,11 @@
         </td>
         <td>
           <span class="badge badge--{{ payment.status }}">{{ payment.get_status_display }}</span>
+          {% if payment.status == "success" %}
+            <span class="cell-sub"{% if payment.email_error %} title="{{ payment.email_error }}"{% endif %}>
+              {% if payment.email_sent %}Emailed{% else %}Email not sent{% endif %}
+            </span>
+          {% endif %}
         </td>
         <td>
           {% if payment.license_key %}
@@ -71,7 +76,16 @@
               </button>
             </form>
           {% elif payment.is_verified %}
-            <span class="muted">Done</span>
+            {% if payment.email_sent %}
+              <span class="muted">Done</span>
+            {% else %}
+              <form class="inline-form" action="{% url 'licensing_admin:verify-payment' payment.id %}" method="post">
+                {% csrf_token %}
+                <button class="btn btn--small" type="submit" title="Send the existing licence key to {{ payment.email }} again">
+                  Resend email
+                </button>
+              </form>
+            {% endif %}
           {% else %}
             <span class="muted">—</span>
           {% endif %}

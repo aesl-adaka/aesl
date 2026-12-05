@@ -30,10 +30,22 @@ def generate_license_key() -> str:
     return "PRIMUS-" + "-".join(groups)
 
 
+def trial_duration() -> timedelta:
+    """Return the trial length, honouring a temporary minute override."""
+
+    minutes = int(getattr(settings, "TRIAL_MINUTES", 0) or 0)
+    if minutes > 0:
+        return timedelta(minutes=minutes)
+    return timedelta(days=int(settings.TRIAL_DAYS))
+
+
 def plan_duration(plan: str) -> timedelta:
-    if plan == "yearly":
-        return timedelta(days=365)
-    return timedelta(days=30)
+    """Return the paid licence length, honouring a temporary minute override."""
+
+    minutes = int(getattr(settings, "LICENSE_MINUTES", 0) or 0)
+    if minutes > 0:
+        return timedelta(minutes=minutes)
+    return timedelta(days=365 if plan == "yearly" else 30)
 
 
 def plan_amount_pesewas(plan: str) -> int:
@@ -185,6 +197,8 @@ class Payment(models.Model):
     raw_payload = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True)
+    email_sent = models.BooleanField(default=False)
+    email_error = models.TextField(blank=True)
 
     class Meta:
         ordering = ["-created_at"]

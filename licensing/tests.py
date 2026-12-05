@@ -1,4 +1,7 @@
-from datetime import timedelta
+import hashlib
+import hmac
+import json
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -7,7 +10,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import LicenseKey, Payment, Registration
+from .models import LicenseKey, Payment, Registration, plan_amount_pesewas
 
 
 class LicensingConsoleTests(TestCase):
@@ -137,11 +140,9 @@ class LicensingConsoleTests(TestCase):
         # The old "paid" state is shown as not verified, with an action button.
         self.assertContains(response, "Not verified")
         self.assertContains(response, "Verify &amp; send")
-        # Verified records have no verify button.
-        self.assertNotContains(
-            response,
-            reverse("licensing_admin:verify-payment", args=[self.payment.pk]),
-        )
+        # A verified record whose email failed offers a resend instead.
+        self.assertContains(response, "Email not sent")
+        self.assertContains(response, "Resend email")
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"
@@ -150,6 +151,7 @@ class LicensingConsoleTests(TestCase):
     def test_verify_payment_creates_key_and_emails_buyer(self, verify):
         verify.return_value = {
             "status": "success",
+            "currency": "GHS",
             "amount": 10000,
             "reference": "primus_paid_payment",
         }
@@ -181,6 +183,7 @@ class LicensingConsoleTests(TestCase):
     def test_verify_payment_reports_email_failure(self, verify, _send_mail):
         verify.return_value = {
             "status": "success",
+            "currency": "GHS",
             "amount": 10000,
             "reference": "primus_paid_payment",
         }
@@ -233,6 +236,7 @@ class LicensingConsoleTests(TestCase):
         )
         verify.return_value = {
             "status": "success",
+            "currency": "GHS",
             "amount": 96000,
             "reference": pending.reference,
         }
@@ -268,3 +272,220 @@ class LicensingConsoleTests(TestCase):
         response = self.client.post(reverse("licensing_admin:logout"))
         self.assertRedirects(response, reverse("licensing_admin:login"))
         self.assertNotIn("_auth_user_id", self.client.session)
+
+
+@override_settings(
+    PAYSTACK_SECRET_KEY="sk_test_webhook",
+    PRIMUS_AUTO_FULFIL=True,
+    PAYMENT_RETURN_URL="https://example.com/return",
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+class PaystackFulfilmentTests(TestCase):
+    """Webhook/callback fulfilment, idempotency, and amount validation."""
+
+    def setUp(self):
+        self.payment = Payment.objects.create(
+            reference="primus_webhook_test",
+            email="webhook@example.com",
+            plan="monthly",
+            amount_pesewas=plan_amount_pesewas("monthly"),
+            status="pending",
+        )
+
+    def _payload(self, **overrides):
+        data = {
+            "reference": self.payment.reference,
+            "status": "success",
+            "currency": "GHS",
+            "amount": plan_amount_pesewas(self.payment.plan),
+        }
+        data.update(overrides)
+        return {"event": "charge.success", "data": data}
+
+    def _post_webhook(self, payload, signature=None):
+        body = json.dumps(payload).encode("utf-8")
+        if signature is None:
+            signature = hmac.new(
+                b"sk_test_webhook", body, hashlib.sha512
+            ).hexdigest()
+
+        return self.client.post(
+            reverse("licensing:paystack-webhook"),
+            data=body,
+            content_type="application/json",
+            HTTP_X_PAYSTACK_SIGNATURE=signature,
+        )
+
+    def test_webhook_rejects_invalid_signature(self):
+        response = self._post_webhook(self._payload(), signature="not-valid")
+
+        self.assertEqual(response.status_code, 401)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "pending")
+
+    def test_webhook_fulfils_once_and_emails_buyer(self):
+        response = self._post_webhook(self._payload())
+
+        self.assertEqual(response.status_code, 200)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "success")
+        self.assertIsNotNone(self.payment.license_key_id)
+        self.assertTrue(self.payment.email_sent)
+        self.assertEqual(len(mail.outbox), 1)
+
+        # Paystack can deliver the same event more than once.
+        duplicate = self._post_webhook(self._payload())
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(
+            LicenseKey.objects.filter(
+                payment_reference=self.payment.reference
+            ).count(),
+            1,
+        )
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_webhook_refuses_amount_mismatch(self):
+        response = self._post_webhook(self._payload(amount=1))
+
+        self.assertEqual(response.status_code, 200)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "pending")
+        self.assertIsNone(self.payment.license_key_id)
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch("licensing.views.verify_transaction")
+    def test_callback_fulfils_and_redirects_with_key(self, verify):
+        verify.return_value = {
+            "status": "success",
+            "currency": "GHS",
+            "amount": plan_amount_pesewas(self.payment.plan),
+            "reference": self.payment.reference,
+        }
+
+        response = self.client.get(
+            reverse("licensing:checkout-callback"),
+            {"reference": self.payment.reference},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("status=success", response["Location"])
+        self.assertIn("key=", response["Location"])
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "success")
+        self.assertIsNotNone(self.payment.license_key_id)
+        self.assertEqual(len(mail.outbox), 1)
+
+
+@override_settings(
+    TRIAL_MINUTES=10,
+    LICENSE_MINUTES=10,
+    TRIAL_DAYS=30,
+    MONTHLY_PRICE_PESEWAS=10000,
+    YEARLY_PRICE_PESEWAS=96000,
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+class LicenceTermTests(TestCase):
+    """Server-authoritative dates, minute overrides, and renewal stacking."""
+
+    def _post(self, url_name, data):
+        return self.client.post(
+            reverse(url_name),
+            data=json.dumps(data),
+            content_type="application/json",
+        )
+
+    def test_trial_uses_the_minute_override(self):
+        before = timezone.now()
+
+        response = self._post(
+            "licensing:register",
+            {"fingerprint": "fp-minutes", "device_name": "Test workstation"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        ends_at = datetime.fromisoformat(response.json()["trial_ends_at"])
+        self.assertAlmostEqual(
+            (ends_at - before).total_seconds(), 600, delta=5
+        )
+
+    def test_unactivated_key_starts_its_term_on_activation(self):
+        key = LicenseKey.objects.create(
+            email="buyer@example.com",
+            plan="monthly",
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        before = timezone.now()
+
+        response = self._post(
+            "licensing:activate",
+            {"fingerprint": "fp-activate", "license_key": key.key},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        key.refresh_from_db()
+        self.assertIsNotNone(key.activated_at)
+        self.assertAlmostEqual(
+            (key.expires_at - before).total_seconds(), 600, delta=5
+        )
+
+    def test_renewal_stacks_on_the_active_licence(self):
+        now = timezone.now()
+        current_expiry = now + timedelta(days=10)
+        Registration.objects.create(
+            fingerprint="fp-renewal",
+            device_name="Renewal workstation",
+            trial_started_at=now - timedelta(days=20),
+            trial_ends_at=now + timedelta(days=10),
+            license_key="PRIMUS-OLD1-OLD2-OLD3-OLD4",
+            license_expires_at=current_expiry,
+            plan="monthly",
+        )
+        key = LicenseKey.objects.create(
+            email="buyer@example.com",
+            plan="yearly",
+            expires_at=now - timedelta(days=1),
+        )
+
+        response = self._post(
+            "licensing:activate",
+            {"fingerprint": "fp-renewal", "license_key": key.key},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        key.refresh_from_db()
+        self.assertAlmostEqual(
+            (key.expires_at - current_expiry).total_seconds(), 600, delta=5
+        )
+
+    def test_expired_active_key_still_reports_its_expiry(self):
+        now = timezone.now()
+        registration = Registration.objects.create(
+            fingerprint="fp-expired",
+            device_name="Expired workstation",
+            trial_started_at=now - timedelta(days=40),
+            trial_ends_at=now - timedelta(days=10),
+            license_key="PRIMUS-EXP1-EXP2-EXP3-EXP4",
+            license_expires_at=now - timedelta(days=1),
+            plan="monthly",
+        )
+        LicenseKey.objects.create(
+            key=registration.license_key,
+            email="buyer@example.com",
+            plan="monthly",
+            expires_at=now - timedelta(days=1),
+            activated_at=now - timedelta(days=31),
+            registration=registration,
+        )
+
+        response = self._post(
+            "licensing:validate",
+            {
+                "fingerprint": registration.fingerprint,
+                "license_key": registration.license_key,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], "expired")
+        self.assertIsNotNone(payload["license_expires_at"])

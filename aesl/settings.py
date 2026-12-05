@@ -277,12 +277,22 @@ PAYSTACK_SECRET_KEY = config("PAYSTACK_SECRET_KEY", default="")
 PAYSTACK_PUBLIC_KEY = config("PAYSTACK_PUBLIC_KEY", default="")
 PAYSTACK_BASE_URL = config("PAYSTACK_BASE_URL", default="https://api.paystack.co")
 
-PAYMENT_CALLBACK_URL = config(
-    "PRIMUS_PAYMENT_CALLBACK_URL",
-    default="https://primuspresenter.vercel.app/?payment=success",
+PAYSTACK_CALLBACK_URL = config(
+    "PRIMUS_PAYSTACK_CALLBACK_URL",
+    default="https://aesl.com.gh/api/licensing/checkout/callback/",
 )
+
+# Django then redirects the browser to the marketing website.
+PAYMENT_RETURN_URL = config(
+    "PRIMUS_PAYMENT_RETURN_URL",
+    default="https://primuspresenter.vercel.app/",
+)
+
 ADMIN_API_KEY = config("PRIMUS_ADMIN_API_KEY", default="")
 SITE_URL = config("PRIMUS_SITE_URL", default="https://primuspresenter.vercel.app")
+
+
+PRIMUS_AUTO_FULFIL = config("PRIMUS_AUTO_FULFIL", default=True, cast=bool)
 
 # --- Email (licence key delivery) -----------------------------------------
 

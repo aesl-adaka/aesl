@@ -2,8 +2,9 @@
 
 import json
 import logging
+import secrets
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from django.conf import settings
@@ -20,6 +21,7 @@ from .models import (
     Registration,
     plan_amount_pesewas,
     plan_duration,
+    trial_duration,
 )
 from .paystack import (
     PaystackError,
@@ -29,8 +31,6 @@ from .paystack import (
 )
 
 logger = logging.getLogger(__name__)
-
-TRIAL_DAYS = settings.TRIAL_DAYS
 
 
 def _json_error(message: str, status: int = 400) -> JsonResponse:
@@ -104,7 +104,7 @@ def register_device(request: HttpRequest) -> JsonResponse:
             fingerprint=fingerprint,
             device_name=device_name,
             trial_started_at=start,
-            trial_ends_at=start + timedelta(days=TRIAL_DAYS),
+            trial_ends_at=start + trial_duration(),
             last_seen_at=now,
         )
     else:
@@ -112,7 +112,7 @@ def register_device(request: HttpRequest) -> JsonResponse:
         # hand the same machine a second 30-day window.
         if client_start and client_start < registration.trial_started_at:
             registration.trial_started_at = client_start
-            registration.trial_ends_at = client_start + timedelta(days=TRIAL_DAYS)
+            registration.trial_ends_at = client_start + trial_duration()
 
         if device_name:
             registration.device_name = device_name
@@ -152,12 +152,29 @@ def validate_license(request: HttpRequest) -> JsonResponse:
                 "That licence key is already active on another workstation.", 403
             )
 
-        if not key.is_usable:
-            return _json_error("That licence key has expired.", 410)
+        now = timezone.now()
+
+        if key.activated_at is None:
+            # A key that was bought but never pasted starts its term when it is
+            # first used. A renewal stacks on top of any active licence.
+            base = now
+            if (
+                registration.license_expires_at
+                and registration.license_expires_at > now
+            ):
+                base = registration.license_expires_at
+
+            key.expires_at = base + plan_duration(key.plan)
+            key.activated_at = now
+        elif not key.is_usable:
+            # Do not 4xx here: the client needs the real (past) expiry date so
+            # it can lock the gated features precisely.
+            registration.last_seen_at = now
+            registration.save(update_fields=["last_seen_at"])
+            return JsonResponse(registration.registration_payload())
 
         key.registration = registration
-        key.activated_at = key.activated_at or timezone.now()
-        key.save(update_fields=["registration", "activated_at"])
+        key.save(update_fields=["registration", "activated_at", "expires_at"])
         registration.apply_license(key)
 
     registration.last_seen_at = timezone.now()
@@ -186,10 +203,12 @@ def activate_license(request: HttpRequest) -> JsonResponse:
             "That licence key was not found. Check the key in your receipt.", 404
         )
 
-    if not key.is_usable:
+    if key.activated_at is not None and not key.is_usable:
         return _json_error(
             "That licence key has expired. Renew on the website for a new key.", 410
         )
+
+    now = timezone.now()
 
     if key.registration_id:
         registration = key.registration
@@ -198,22 +217,31 @@ def activate_license(request: HttpRequest) -> JsonResponse:
                 "That licence key is already active on another workstation.", 403
             )
     else:
-        now = timezone.now()
         registration, _ = Registration.objects.get_or_create(
             fingerprint=fingerprint,
             defaults={
                 "device_name": str(body.get("device_name") or "").strip()[:200],
                 "trial_started_at": now,
-                "trial_ends_at": now + timedelta(days=TRIAL_DAYS),
+                "trial_ends_at": now + trial_duration(),
                 "last_seen_at": now,
             },
         )
-        key.registration = registration
+
+    # Start a brand-new key at activation time, not payment time. A renewal
+    # stacks on top of any licence that is still active.
+    base = now
+    if registration.license_expires_at and registration.license_expires_at > now:
+        base = registration.license_expires_at
+
+    if key.activated_at is None:
+        key.expires_at = base + plan_duration(key.plan)
         key.activated_at = now
-        key.save(update_fields=["registration", "activated_at"])
+
+    key.registration = registration
+    key.save(update_fields=["registration", "activated_at", "expires_at"])
 
     registration.apply_license(key)
-    registration.last_seen_at = timezone.now()
+    registration.last_seen_at = now
     registration.save()
 
     return JsonResponse(key.activation_payload())
@@ -224,7 +252,11 @@ def admin_registrations(request: HttpRequest) -> JsonResponse:
     configured_key = settings.ADMIN_API_KEY.strip()
     provided_key = request.headers.get("X-Admin-Key", "").strip()
 
-    if not configured_key or not provided_key or provided_key != configured_key:
+    if (
+        not configured_key
+        or not provided_key
+        or not secrets.compare_digest(provided_key, configured_key)
+    ):
         return _json_error("Owner access denied.", 403)
 
     registrations = [
@@ -259,11 +291,15 @@ def checkout_init(request: HttpRequest) -> JsonResponse:
     )
 
     try:
-        transaction = initialize_transaction(
+        transaction_data = initialize_transaction(
             email=email,
             amount_pesewas=amount,
             reference=reference,
-            callback_url=settings.PAYMENT_CALLBACK_URL,
+            callback_url=getattr(
+                settings,
+                "PAYSTACK_CALLBACK_URL",
+                getattr(settings, "PAYMENT_CALLBACK_URL", ""),
+            ),
             metadata={"plan": plan, "product": "Primus Presenter"},
         )
     except PaystackError as exc:
@@ -274,8 +310,8 @@ def checkout_init(request: HttpRequest) -> JsonResponse:
     return JsonResponse(
         {
             "reference": reference,
-            "authorization_url": transaction.get("authorization_url"),
-            "access_code": transaction.get("access_code"),
+            "authorization_url": transaction_data.get("authorization_url"),
+            "access_code": transaction_data.get("access_code"),
         }
     )
 
@@ -285,9 +321,9 @@ def mark_payment_paid(
 ) -> Payment:
     """Record that Paystack confirmed the money, without creating a licence.
 
-    The admin console uses this as the trusted "Paid on Paystack" indicator.
-    Licence creation and email delivery are a separate, manual verification step
-    so a delivery/config issue never blocks confirmation of the payment.
+    This is the trusted "Paid on Paystack" indicator. The webhook and callback
+    then call :func:`fulfil_payment` automatically; the admin console keeps a
+    manual fallback for deliveries that never arrive.
     """
 
     with transaction.atomic():
@@ -317,8 +353,9 @@ def fulfil_payment(
 ) -> Payment:
     """Create a fresh licence key for a paid Paystack payment.
 
-    This is the manual "verify & issue licence" step used by staff. It is
-    idempotent: if the payment was already fulfilled, the existing key is kept.
+    Called automatically by the webhook and callback, and manually by staff as
+    a fallback. It is idempotent: if the payment was already fulfilled, the
+    existing key is kept and a duplicate is never issued.
     """
 
     with transaction.atomic():
@@ -348,8 +385,9 @@ def fulfil_payment(
 
     # Commit the licence first. Email must never roll back the payment.
     if send_email:
-        # Expose the delivery result to callers that want to report it.
-        locked.email_sent = _send_license_email(locked, license_key)
+        sent = _send_license_email(locked, license_key)
+        Payment.objects.filter(pk=locked.pk).update(email_sent=sent)
+        locked.email_sent = sent
 
     return locked
 
@@ -380,12 +418,29 @@ def _send_license_email(payment: Payment, license_key: LicenseKey) -> bool:
             [payment.email],
             fail_silently=False,
         )
-    except Exception:  # pragma: no cover - depends on deployment mail config
+    except Exception as exc:  # pragma: no cover - depends on deployment mail config
         logger.exception(
-            "Could not email licence key %s to %s", license_key.key, payment.email
+            "Could not email licence %s to %s", license_key.pk, payment.email
+        )
+        Payment.objects.filter(pk=payment.pk).update(
+            email_error=str(exc)[:2000]
         )
         return False
+
+    Payment.objects.filter(pk=payment.pk).update(email_error="")
     return True
+
+
+def resend_license_email(payment: Payment) -> bool:
+    """Retry delivery of an existing licence email without creating a new key."""
+
+    if not payment.license_key_id:
+        return False
+
+    sent = _send_license_email(payment, payment.license_key)
+    Payment.objects.filter(pk=payment.pk).update(email_sent=sent)
+    payment.email_sent = sent
+    return sent
 
 
 @require_GET
@@ -400,6 +455,8 @@ def checkout_callback(request: HttpRequest) -> HttpResponse:
     if payment is None:
         return _json_error("That payment reference was not found.", 404)
 
+    payload: dict[str, Any] | None = None
+
     if payment.status not in {"paid", "success"}:
         try:
             payload = verify_transaction(reference)
@@ -408,23 +465,47 @@ def checkout_callback(request: HttpRequest) -> HttpResponse:
 
         if payload.get("status") == "success":
             expected = plan_amount_pesewas(payment.plan)
-            if int(payload.get("amount") or 0) < expected:
-                return _json_error("The payment amount did not match the plan.", 400)
+            try:
+                paid_amount = int(payload.get("amount") or 0)
+            except (TypeError, ValueError):
+                paid_amount = 0
+
+            if payload.get("currency") != "GHS" or paid_amount != expected:
+                return _json_error(
+                    "The payment amount or currency did not match the plan.", 400
+                )
+
             payment = mark_payment_paid(payment, payload)
         else:
             payment.status = "failed"
             payment.raw_payload = payload
             payment.save(update_fields=["status", "raw_payload"])
 
-    target = settings.PAYMENT_CALLBACK_URL
+    if (
+        payment.status == "paid"
+        and getattr(settings, "PRIMUS_AUTO_FULFIL", True)
+    ):
+        try:
+            payment = fulfil_payment(payment, payload, send_email=True)
+        except Exception:
+            # The money is safe and the payment stays "paid"; staff can retry.
+            logger.exception(
+                "Automatic licence fulfilment failed for %s", payment.reference
+            )
+
+    target = getattr(
+        settings,
+        "PAYMENT_RETURN_URL",
+        getattr(settings, "PAYMENT_CALLBACK_URL", ""),
+    )
     separator = "&" if "?" in target else "?"
 
     if payment.status == "success" and payment.license_key_id:
         target = (
             f"{target}{separator}reference={payment.reference}"
-            f"&key={payment.license_key.key}"
+            f"&status=success&key={payment.license_key.key}"
         )
-    elif payment.status == "paid":
+    elif payment.status in {"paid", "success"}:
         target = f"{target}{separator}reference={payment.reference}&status=paid"
     else:
         target = f"{target}{separator}reference={payment.reference}&status=failed"
@@ -449,15 +530,24 @@ def paystack_webhook(request: HttpRequest) -> JsonResponse:
         logger.warning("Paystack webhook rejected: invalid JSON body")
         return _json_error("Invalid webhook body.", 400)
 
-    if event.get("event") != "charge.success":
-        return JsonResponse({"received": True})
-
+    event_name = event.get("event")
     data = event.get("data") or {}
     reference = str(data.get("reference") or "").strip()
 
+    if event_name == "charge.failed":
+        if reference:
+            Payment.objects.filter(reference=reference).exclude(
+                status="success"
+            ).update(status="failed", raw_payload=data)
+        logger.info("Paystack charge failed: %s", reference or "(no reference)")
+        return JsonResponse({"received": True, "failed": True})
+
+    if event_name != "charge.success":
+        return JsonResponse({"received": True, "ignored": True})
+
     if not reference:
         logger.warning("Paystack webhook arrived without a reference")
-        return JsonResponse({"received": True})
+        return JsonResponse({"received": True, "ignored": True})
 
     payment = Payment.objects.filter(reference=reference).first()
 
@@ -465,25 +555,59 @@ def paystack_webhook(request: HttpRequest) -> JsonResponse:
         logger.error("Paystack webhook for unknown reference %s", reference)
         return JsonResponse({"received": True, "found": False})
 
+    if payment.status == "success" and payment.license_key_id:
+        return JsonResponse({"received": True, "fulfilled": True})
+
     expected = plan_amount_pesewas(payment.plan)
 
-    if int(data.get("amount") or 0) < expected:
+    try:
+        paid_amount = int(data.get("amount") or 0)
+    except (TypeError, ValueError):
+        paid_amount = 0
+
+    if (
+        data.get("status") != "success"
+        or data.get("currency") != "GHS"
+        or paid_amount != expected
+    ):
         logger.error(
-            "Paystack amount mismatch for %s: got %s, expected %s",
+            "Paystack webhook mismatch for %s: status=%s currency=%s "
+            "amount=%s expected=%s",
             reference,
-            data.get("amount"),
+            data.get("status"),
+            data.get("currency"),
+            paid_amount,
             expected,
         )
         return JsonResponse({"received": True, "amount_ok": False})
 
     try:
-        mark_payment_paid(payment, data)
+        payment = mark_payment_paid(payment, data)
     except Exception:
         logger.exception("Paystack payment record update failed for %s", reference)
         return _json_error("Payment record update failed.", 500)
 
-    logger.info("Paystack payment confirmed: %s (%s)", reference, payment.plan)
-    return JsonResponse({"received": True, "paid": True})
+    if getattr(settings, "PRIMUS_AUTO_FULFIL", True):
+        try:
+            payment = fulfil_payment(payment, data, send_email=True)
+        except Exception:
+            logger.exception("Paystack licence fulfilment failed for %s", reference)
+            return _json_error("Licence fulfilment failed.", 500)
+
+    logger.info(
+        "Paystack payment confirmed: %s (%s), fulfilled=%s",
+        reference,
+        payment.plan,
+        payment.is_verified,
+    )
+    return JsonResponse(
+        {
+            "received": True,
+            "paid": True,
+            "fulfilled": payment.is_verified,
+            "email_sent": payment.email_sent,
+        }
+    )
 
 
 @require_GET
@@ -491,7 +615,7 @@ def health(request: HttpRequest) -> JsonResponse:
     return JsonResponse(
         {
             "status": "ok",
-            "trial_days": TRIAL_DAYS,
+            "trial_days": settings.TRIAL_DAYS,
             "paystack_configured": bool(settings.PAYSTACK_SECRET_KEY),
             "admin_configured": bool(settings.ADMIN_API_KEY),
         }

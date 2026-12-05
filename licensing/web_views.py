@@ -272,7 +272,12 @@ def verify_payment(request: HttpRequest, payment_id: int) -> HttpResponse:
     """
 
     from .paystack import PaystackError, verify_transaction
-    from .views import fulfil_payment, mark_payment_paid, plan_amount_pesewas
+    from .views import (
+        fulfil_payment,
+        mark_payment_paid,
+        plan_amount_pesewas,
+        resend_license_email,
+    )
 
     target = reverse("licensing_admin:dashboard") + "?tab=payments"
 
@@ -282,11 +287,25 @@ def verify_payment(request: HttpRequest, payment_id: int) -> HttpResponse:
         return redirect(target)
 
     if payment.is_verified:
-        messages.info(
-            request,
-            f"Payment {payment.reference} is already verified "
-            f"(key: {payment.license_key.key}).",
-        )
+        if payment.email_sent:
+            messages.info(
+                request,
+                f"Payment {payment.reference} is already verified "
+                f"(key: {payment.license_key.key}).",
+            )
+            return redirect(target)
+
+        if resend_license_email(payment):
+            messages.success(
+                request,
+                f"Licence {payment.license_key.key} re-sent to {payment.email}.",
+            )
+        else:
+            messages.warning(
+                request,
+                f"Licence {payment.license_key.key} exists, but the email to "
+                f"{payment.email} could not be sent. Share the key manually.",
+            )
         return redirect(target)
 
     payload = None
@@ -323,10 +342,14 @@ def verify_payment(request: HttpRequest, payment_id: int) -> HttpResponse:
             paid_amount = int(payload.get("amount") or 0)
         except (TypeError, ValueError):
             paid_amount = 0
-        if paid_amount < plan_amount_pesewas(payment.plan):
+        if (
+            payload.get("currency") != "GHS"
+            or paid_amount != plan_amount_pesewas(payment.plan)
+        ):
             messages.error(
                 request,
-                "The Paystack amount does not match the plan. Licence was not issued.",
+                "The Paystack amount or currency does not match the plan. "
+                "Licence was not issued.",
             )
             return redirect(target)
 
@@ -343,7 +366,7 @@ def verify_payment(request: HttpRequest, payment_id: int) -> HttpResponse:
         )
         return redirect(target)
 
-    if getattr(payment, "email_sent", True):
+    if payment.email_sent:
         messages.success(
             request,
             f"Verified. Licence {payment.license_key.key} created and emailed "

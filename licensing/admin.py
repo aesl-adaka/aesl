@@ -1,11 +1,14 @@
 from django.contrib import admin
 
-from frontend.admin_site import admin_site
+try:
+    from frontend.admin_site import admin_site
+except ImportError:  # pragma: no cover - depends on the host project layout
+    from order.admin_site import admin_site
 
 from .models import LicenseKey, Payment, Registration
 
 
-@admin.register(Registration)
+@admin.register(Registration, site=admin_site)
 class RegistrationAdmin(admin.ModelAdmin):
     list_display = (
         "device_name",
@@ -22,7 +25,7 @@ class RegistrationAdmin(admin.ModelAdmin):
     readonly_fields = ("created_at", "updated_at")
 
 
-@admin.register(LicenseKey)
+@admin.register(LicenseKey, site=admin_site)
 class LicenseKeyAdmin(admin.ModelAdmin):
     list_display = (
         "key",
@@ -37,7 +40,7 @@ class LicenseKeyAdmin(admin.ModelAdmin):
     list_filter = ("plan",)
 
 
-@admin.register(Payment)
+@admin.register(Payment, site=admin_site)
 class PaymentAdmin(admin.ModelAdmin):
     list_display = (
         "reference",
@@ -45,21 +48,11 @@ class PaymentAdmin(admin.ModelAdmin):
         "plan",
         "amount_pesewas",
         "status",
+        "email_sent",
         "license_key",
         "created_at",
         "paid_at",
     )
     search_fields = ("reference", "email", "paystack_reference")
-    list_filter = ("plan", "status")
-    readonly_fields = ("raw_payload",)
-
-
-# The project mounts the branded AESL admin site at /admin/, so mirror these
-# registrations there. The default ``admin.site`` registration above remains
-# harmless (and useful if the stock admin is ever mounted).
-for _model, _admin in (
-    (Registration, RegistrationAdmin),
-    (LicenseKey, LicenseKeyAdmin),
-    (Payment, PaymentAdmin),
-):
-    admin_site.register(_model, _admin)
+    list_filter = ("plan", "status", "email_sent")
+    readonly_fields = ("raw_payload", "email_sent", "email_error")
