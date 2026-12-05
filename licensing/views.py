@@ -4,7 +4,7 @@ import json
 import logging
 import secrets
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from django.conf import settings
@@ -119,11 +119,23 @@ def register_device(request: HttpRequest) -> JsonResponse:
             last_seen_at=now,
         )
     else:
-        # The earliest trial start always wins, so a wiped local state cannot
-        # hand the same machine a second 30-day window.
+        # An existing registration keeps the server's dates. A client may only
+        # move the trial *earlier* (for example when the app was first used
+        # offline), and only if that date is after the last explicit reset.
+        # The resulting end must also be earlier than the stored end, so stale
+        # local state can never turn a 10-minute reset back into 30 days.
         if client_start and client_start < registration.trial_started_at:
-            registration.trial_started_at = client_start
-            registration.trial_ends_at = client_start + trial_duration()
+            after_last_reset = (
+                registration.trial_reset_at is None
+                or client_start >= registration.trial_reset_at
+            )
+
+            if after_last_reset:
+                candidate_end = client_start + trial_duration()
+
+                if candidate_end < registration.trial_ends_at:
+                    registration.trial_started_at = client_start
+                    registration.trial_ends_at = candidate_end
 
         if device_name:
             registration.device_name = device_name
@@ -294,22 +306,7 @@ def admin_reset_device(request: HttpRequest) -> JsonResponse:
     if registration is None:
         return _json_error("That device is not registered.", 404)
 
-    raw_minutes = body.get("minutes")
-
-    if raw_minutes in (None, ""):
-        duration = trial_duration()
-    else:
-        try:
-            minutes = int(raw_minutes)
-        except (TypeError, ValueError):
-            return _json_error("Trial minutes must be a whole number.")
-
-        if minutes <= 0:
-            return _json_error("Trial minutes must be greater than zero.")
-
-        duration = timedelta(minutes=minutes)
-
-    revoked_keys = registration.reset_to_trial(duration)
+    revoked_keys = registration.reset_to_trial(trial_duration())
 
     return JsonResponse(
         {
@@ -668,8 +665,6 @@ def health(request: HttpRequest) -> JsonResponse:
         {
             "status": "ok",
             "trial_days": settings.TRIAL_DAYS,
-            "trial_minutes": getattr(settings, "TRIAL_MINUTES", 0),
-            "license_minutes": getattr(settings, "LICENSE_MINUTES", 0),
             "paystack_configured": bool(settings.PAYSTACK_SECRET_KEY),
             "admin_configured": bool(settings.ADMIN_API_KEY),
         }

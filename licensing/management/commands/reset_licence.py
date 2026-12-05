@@ -40,15 +40,6 @@ class Command(BaseCommand):
             help="Reset every registered device. Requires --yes.",
         )
         parser.add_argument(
-            "--minutes",
-            type=int,
-            default=None,
-            help=(
-                "Trial length in minutes. Defaults to TRIAL_MINUTES, or "
-                "TRIAL_DAYS when the minute override is zero."
-            ),
-        )
-        parser.add_argument(
             "--yes",
             action="store_true",
             help="Confirm --all.",
@@ -68,11 +59,7 @@ class Command(BaseCommand):
         if options["all"] and not options["yes"]:
             raise CommandError("Refusing to reset every device without --yes.")
 
-        duration = (
-            timedelta(minutes=options["minutes"])
-            if options["minutes"] is not None
-            else trial_duration()
-        )
+        duration = trial_duration()
 
         if duration <= timedelta(0):
             raise CommandError("The trial length must be greater than zero.")

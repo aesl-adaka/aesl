@@ -32,20 +32,14 @@ def generate_license_key() -> str:
 
 
 def trial_duration() -> timedelta:
-    """Return the trial length, honouring a temporary minute override."""
+    """Return the configured trial length in days."""
 
-    minutes = int(getattr(settings, "TRIAL_MINUTES", 0) or 0)
-    if minutes > 0:
-        return timedelta(minutes=minutes)
     return timedelta(days=int(settings.TRIAL_DAYS))
 
 
 def plan_duration(plan: str) -> timedelta:
-    """Return the paid licence length, honouring a temporary minute override."""
+    """Return the paid licence length for a plan."""
 
-    minutes = int(getattr(settings, "LICENSE_MINUTES", 0) or 0)
-    if minutes > 0:
-        return timedelta(minutes=minutes)
     return timedelta(days=365 if plan == "yearly" else 30)
 
 
@@ -64,6 +58,10 @@ class Registration(models.Model):
     plan = models.CharField(max_length=16, choices=PLAN_CHOICES, default="trial")
     trial_started_at = models.DateTimeField()
     trial_ends_at = models.DateTimeField()
+    # Set whenever staff explicitly reset this device. Client-supplied trial
+    # dates from before this moment are ignored, so a stale local state cannot
+    # turn a short test trial back into 30 days.
+    trial_reset_at = models.DateTimeField(null=True, blank=True)
     license_key = models.CharField(max_length=64, blank=True, db_index=True)
     license_expires_at = models.DateTimeField(null=True, blank=True)
     last_seen_at = models.DateTimeField(default=timezone.now)
@@ -110,12 +108,16 @@ class Registration(models.Model):
         )
 
         if keys:
+            # Mark the keys as activated as well as expired. Otherwise a key
+            # that was never activated would hit the "start a new term" branch
+            # in validate_license and silently re-licence the device.
             LicenseKey.objects.filter(
                 id__in=[key.id for key in keys]
-            ).update(expires_at=now, registration=None)
+            ).update(expires_at=now, registration=None, activated_at=now)
 
         self.trial_started_at = now
         self.trial_ends_at = now + duration
+        self.trial_reset_at = now
         self.license_key = ""
         self.license_expires_at = None
         self.plan = "trial"
@@ -124,6 +126,7 @@ class Registration(models.Model):
             update_fields=[
                 "trial_started_at",
                 "trial_ends_at",
+                "trial_reset_at",
                 "license_key",
                 "license_expires_at",
                 "plan",
