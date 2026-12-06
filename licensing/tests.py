@@ -525,6 +525,86 @@ class LicenceTermTests(TestCase):
         )
         self.assertEqual(plan_duration("test5"), timedelta(minutes=5))
 
+        registration = Registration.objects.get(fingerprint="fp-test5")
+        self.assertLessEqual(registration.trial_ends_at, timezone.now())
+
+    def test_licence_expiry_does_not_fall_back_to_the_trial(self):
+        now = timezone.now()
+        registration = Registration.objects.create(
+            fingerprint="fp-consume-trial",
+            device_name="Consume trial workstation",
+            trial_started_at=now,
+            trial_ends_at=now + timedelta(days=30),
+        )
+        key = LicenseKey.objects.create(
+            email="buyer@example.com",
+            plan="test5",
+            expires_at=now - timedelta(minutes=1),
+        )
+
+        response = self._post(
+            "licensing:activate",
+            {"fingerprint": registration.fingerprint, "license_key": key.key},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        registration.refresh_from_db()
+        self.assertLessEqual(registration.trial_ends_at, timezone.now())
+        self.assertEqual(registration.status, "active")
+
+        # Simulate the five-minute term running out.
+        key.refresh_from_db()
+        past = timezone.now() - timedelta(minutes=1)
+        LicenseKey.objects.filter(pk=key.pk).update(expires_at=past)
+        registration.license_expires_at = past
+        registration.save(update_fields=["license_expires_at"])
+
+        payload = self._post(
+            "licensing:validate",
+            {
+                "fingerprint": registration.fingerprint,
+                "license_key": key.key,
+            },
+        ).json()
+
+        self.assertEqual(payload["status"], "expired")
+        self.assertLessEqual(
+            datetime.fromisoformat(payload["trial_ends_at"]),
+            timezone.now(),
+        )
+
+    def test_bound_key_never_reports_a_trial(self):
+        # Legacy rows from before trials were consumed still have trial days
+        # left. A bound key must win, so the device reports "expired".
+        now = timezone.now()
+        registration = Registration.objects.create(
+            fingerprint="fp-legacy-trial",
+            device_name="Legacy trial workstation",
+            trial_started_at=now - timedelta(days=1),
+            trial_ends_at=now + timedelta(days=29),
+            license_key="PRIMUS-LEGA-CYTR-IAL0-0001",
+            license_expires_at=now - timedelta(minutes=1),
+            plan="test5",
+        )
+        LicenseKey.objects.create(
+            key=registration.license_key,
+            email="buyer@example.com",
+            plan="test5",
+            expires_at=now - timedelta(minutes=1),
+            activated_at=now - timedelta(minutes=6),
+            registration=registration,
+        )
+
+        payload = self._post(
+            "licensing:validate",
+            {
+                "fingerprint": registration.fingerprint,
+                "license_key": registration.license_key,
+            },
+        ).json()
+
+        self.assertEqual(payload["status"], "expired")
+
 
 class CheckoutPlanTests(TestCase):
     """The website can start normal plans and the hidden 5-minute plan."""

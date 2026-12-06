@@ -247,7 +247,9 @@ def activate_license(request: HttpRequest) -> JsonResponse:
             defaults={
                 "device_name": str(body.get("device_name") or "").strip()[:200],
                 "trial_started_at": now,
-                "trial_ends_at": now + trial_duration(),
+                # A device that activates a paid key does not need a trial, so
+                # do not create one that could resurface after the key expires.
+                "trial_ends_at": now,
                 "last_seen_at": now,
             },
         )

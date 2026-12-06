@@ -104,14 +104,23 @@ class Registration(models.Model):
 
         if self.license_expires_at and self.license_expires_at > now:
             return "active"
-        if self.trial_ends_at > now:
+        # A device that has ever held a licence never falls back to trial days.
+        # Otherwise a short licence (the 5-minute test plan, or a monthly term
+        # that runs out early) would silently re-enable the leftover trial.
+        if not self.license_key and self.trial_ends_at > now:
             return "trial"
         return "expired"
 
     def apply_license(self, license_key: "LicenseKey") -> None:
+        now = timezone.now()
         self.license_key = license_key.key
         self.license_expires_at = license_key.expires_at
         self.plan = license_key.plan
+        # Using a licence ends the free trial permanently. When the licence
+        # later expires the app must report "expired", not the unused trial.
+        # Staff can still hand back a fresh trial with reset_to_trial().
+        if self.trial_ends_at > now:
+            self.trial_ends_at = now
         if license_key.email and not self.email:
             self.email = license_key.email
 
