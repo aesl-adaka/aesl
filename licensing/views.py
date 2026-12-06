@@ -4,7 +4,7 @@ import json
 import logging
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -16,11 +16,13 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .models import (
+    PAID_PLANS,
     LicenseKey,
     Payment,
     Registration,
     plan_amount_pesewas,
     plan_duration,
+    plan_label,
     trial_duration,
 )
 from .paystack import (
@@ -306,7 +308,24 @@ def admin_reset_device(request: HttpRequest) -> JsonResponse:
     if registration is None:
         return _json_error("That device is not registered.", 404)
 
-    revoked_keys = registration.reset_to_trial(trial_duration())
+    # Support staff can still request a shorter test trial from the Django
+    # shell or admin API. Leave the field blank to use the normal configured
+    # trial (30 days by default).
+    raw_minutes = body.get("minutes")
+    duration = trial_duration()
+
+    if raw_minutes not in (None, ""):
+        try:
+            minutes = int(raw_minutes)
+        except (TypeError, ValueError):
+            return _json_error("Trial minutes must be a whole number.")
+
+        if minutes <= 0:
+            return _json_error("Trial minutes must be greater than zero.")
+
+        duration = timedelta(minutes=minutes)
+
+    revoked_keys = registration.reset_to_trial(duration)
 
     return JsonResponse(
         {
@@ -323,8 +342,8 @@ def checkout_init(request: HttpRequest) -> JsonResponse:
     plan = str(body.get("plan") or "").strip().lower()
     email = str(body.get("email") or "").strip()
 
-    if plan not in {"monthly", "yearly"}:
-        return _json_error("Choose the monthly or yearly plan.")
+    if plan not in PAID_PLANS:
+        return _json_error("Choose a valid subscription plan.")
 
     if "@" not in email or len(email) > 254:
         return _json_error("Enter the email address for your receipt.")
@@ -448,11 +467,12 @@ def _fulfil_payment(payment: Payment, payload: dict[str, Any]) -> Payment:
 
 def _send_license_email(payment: Payment, license_key: LicenseKey) -> bool:
     subject = "Your Primus Presenter licence key"
+    valid_until = license_key.expires_at.strftime("%d %B %Y at %H:%M")
     message = (
         "Thank you for supporting Primus Presenter.\n\n"
-        f"Plan: {payment.plan.title()}\n"
+        f"Plan: {plan_label(payment.plan)}\n"
         f"Licence key: {license_key.key}\n"
-        f"Valid until: {license_key.expires_at:%d %B %Y}\n\n"
+        f"Valid until: {valid_until}\n\n"
         "Open Primus Presenter, go to Settings → Billing & licence, and paste "
         "the key to unlock the remote, timer, camera, PDF, announcements, "
         "interlinear, and Scripture importing.\n\n"

@@ -12,7 +12,13 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import LicenseKey, Payment, Registration, plan_amount_pesewas
+from .models import (
+    LicenseKey,
+    Payment,
+    Registration,
+    plan_amount_pesewas,
+    plan_duration,
+)
 
 
 class LicensingConsoleTests(TestCase):
@@ -496,6 +502,66 @@ class LicenceTermTests(TestCase):
         self.assertEqual(payload["status"], "expired")
         self.assertIsNotNone(payload["license_expires_at"])
 
+    def test_test5_plan_starts_a_five_minute_licence(self):
+        key = LicenseKey.objects.create(
+            email="tester@example.com",
+            plan="test5",
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        before = timezone.now()
+
+        response = self._post(
+            "licensing:activate",
+            {"fingerprint": "fp-test5", "license_key": key.key},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["plan"], "test5")
+        key.refresh_from_db()
+        self.assertAlmostEqual(
+            (key.expires_at - before).total_seconds(),
+            5 * 60,
+            delta=5,
+        )
+        self.assertEqual(plan_duration("test5"), timedelta(minutes=5))
+
+
+class CheckoutPlanTests(TestCase):
+    """The website can start normal plans and the hidden 5-minute plan."""
+
+    @patch("licensing.views.initialize_transaction")
+    def test_checkout_accepts_the_hidden_test_plan(self, initialize):
+        initialize.return_value = {
+            "authorization_url": "https://paystack.test/authorize",
+            "access_code": "test-code",
+        }
+
+        response = self.client.post(
+            reverse("licensing:checkout"),
+            data=json.dumps(
+                {"plan": "test5", "email": "tester@example.com"}
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payment = Payment.objects.get(email="tester@example.com")
+        self.assertEqual(payment.plan, "test5")
+        self.assertEqual(payment.amount_pesewas, 100)
+        self.assertEqual(
+            payment.amount_pesewas, plan_amount_pesewas("test5")
+        )
+
+    def test_checkout_rejects_unknown_plans(self):
+        response = self.client.post(
+            reverse("licensing:checkout"),
+            data=json.dumps({"plan": "free", "email": "tester@example.com"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Payment.objects.filter(email="tester@example.com").exists())
+
 
 class ResetLicenceCommandTests(TestCase):
     """Staff can send one device back to a fresh trial."""
@@ -563,10 +629,34 @@ class ResetLicenceCommandTests(TestCase):
         self.assertEqual(payload["plan"], "trial")
         self.assertEqual(payload["status"], "trial")
 
+    def test_reset_command_can_use_a_short_test_trial(self):
+        now = timezone.now()
+        registration = Registration.objects.create(
+            fingerprint="fp-reset-minutes",
+            device_name="Short reset workstation",
+            trial_started_at=now - timedelta(days=60),
+            trial_ends_at=now - timedelta(days=30),
+        )
+
+        before = timezone.now()
+        call_command(
+            "reset_licence",
+            fingerprint=[registration.fingerprint],
+            minutes=10,
+            stdout=StringIO(),
+        )
+
+        registration.refresh_from_db()
+        self.assertAlmostEqual(
+            (registration.trial_ends_at - before).total_seconds(),
+            10 * 60,
+            delta=5,
+        )
+
 
 @override_settings(ADMIN_API_KEY="owner-secret")
 class AdminResetApiTests(TestCase):
-    """The in-app owner tools can clear a licence and restart a fresh trial."""
+    """The owner-only reset API can clear a licence and restart a fresh trial."""
 
     def setUp(self):
         now = timezone.now()
@@ -665,7 +755,7 @@ class AdminResetApiTests(TestCase):
     def test_rejects_unknown_device(self):
         self.assertEqual(self._reset(fingerprint="missing").status_code, 404)
 
-    def test_ignores_legacy_minutes_from_older_apps(self):
+    def test_owner_can_request_a_shorter_test_trial(self):
         before = timezone.now()
 
         response = self._reset(minutes=10)
@@ -675,9 +765,13 @@ class AdminResetApiTests(TestCase):
         self.registration.refresh_from_db()
         self.assertAlmostEqual(
             (self.registration.trial_ends_at - before).total_seconds(),
-            30 * 24 * 60 * 60,
+            600,
             delta=5,
         )
+
+    def test_rejects_invalid_minutes(self):
+        self.assertEqual(self._reset(minutes=0).status_code, 400)
+        self.assertEqual(self._reset(minutes="abc").status_code, 400)
 
     def test_reset_revokes_an_unactivated_key_too(self):
         self.key.activated_at = None

@@ -35,6 +35,15 @@ class Command(BaseCommand):
             help="Licence key bound to the device.",
         )
         parser.add_argument(
+            "--minutes",
+            type=int,
+            default=None,
+            help=(
+                "Optional shorter trial length for testing. Leave unset to use "
+                "the configured trial (30 days by default)."
+            ),
+        )
+        parser.add_argument(
             "--all",
             action="store_true",
             help="Reset every registered device. Requires --yes.",
@@ -60,6 +69,14 @@ class Command(BaseCommand):
             raise CommandError("Refusing to reset every device without --yes.")
 
         duration = trial_duration()
+        minutes = options.get("minutes")
+
+        if minutes is not None:
+            if minutes <= 0:
+                raise CommandError(
+                    "The trial minutes must be greater than zero."
+                )
+            duration = timedelta(minutes=minutes)
 
         if duration <= timedelta(0):
             raise CommandError("The trial length must be greater than zero.")

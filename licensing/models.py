@@ -15,11 +15,22 @@ from django.db.models import Q
 from django.utils import timezone
 
 KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+TEST_PLAN = "test5"
+TEST_PLAN_MINUTES = 5
+TEST_PLAN_PRICE_PESEWAS = 100  # GHS 1.00, the Paystack minimum
 PLAN_CHOICES = [
     ("trial", "Trial"),
     ("monthly", "Monthly"),
     ("yearly", "Yearly"),
+    (TEST_PLAN, "5-minute test"),
 ]
+PAID_PLANS = ("monthly", "yearly", TEST_PLAN)
+PLAN_LABELS = {
+    "trial": "Trial",
+    "monthly": "Monthly",
+    "yearly": "Yearly",
+    TEST_PLAN: "5-minute test",
+}
 
 
 def generate_license_key() -> str:
@@ -38,15 +49,28 @@ def trial_duration() -> timedelta:
 
 
 def plan_duration(plan: str) -> timedelta:
-    """Return the paid licence length for a plan."""
+    """Return the licence length for a paid plan."""
+
+    if plan == TEST_PLAN:
+        return timedelta(minutes=TEST_PLAN_MINUTES)
 
     return timedelta(days=365 if plan == "yearly" else 30)
 
 
 def plan_amount_pesewas(plan: str) -> int:
+    if plan == TEST_PLAN:
+        return int(
+            getattr(settings, "TEST5_PRICE_PESEWAS", TEST_PLAN_PRICE_PESEWAS)
+        )
     if plan == "yearly":
         return settings.YEARLY_PRICE_PESEWAS
     return settings.MONTHLY_PRICE_PESEWAS
+
+
+def plan_label(plan: str) -> str:
+    """Return the human-readable label used in emails and receipts."""
+
+    return PLAN_LABELS.get(plan, plan.title())
 
 
 class Registration(models.Model):
