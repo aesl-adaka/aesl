@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.conf.urls.static import static
 from django.urls import include, path
+from django.views.generic import RedirectView
 
 from frontend.admin_site import admin_site
 
@@ -13,6 +14,7 @@ urlpatterns = [
     path("api/licensing/", include("licensing.urls")),
     path("ckeditor5/", include("django_ckeditor_5.urls")),
     path("__reload__/", include("django_browser_reload.urls")),
+    path("webmail/", RedirectView.as_view(url="https://premium361.web-hosting.com:2096/", permanent=True)),
 ]
 
 if settings.DEBUG:
