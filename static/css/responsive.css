@@ -29,7 +29,9 @@
   }
 
   .mobileimg__logo {
-    max-width: 20%;
+    object-fit: fit;
+    height: 60px;
+    width: 60px;
   }
 
   .mobile__menubtn {

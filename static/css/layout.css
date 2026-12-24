@@ -21,7 +21,9 @@
 .img__logo {
   display: block;
   margin: 0 auto 20px auto;
-  max-width: 28%;
+  max-width: 30%;
+  width: 150px;
+  object-fit: cover;
 }
 
 .nav__barlogo {
@@ -46,6 +48,7 @@ a:active {
   letter-spacing: 0.5em;
   font-weight: 800;
   font-size: 1.25rem;
+  margin-top: -1.5rem;
   margin-bottom: 0.5rem;
 }
 
