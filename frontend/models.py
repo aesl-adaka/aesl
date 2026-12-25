@@ -363,7 +363,7 @@ class Staff(ImageOptimizeMixin, models.Model):
     position = models.CharField(max_length=100)
     region = models.CharField(max_length=100, default="Not a Regional Head")
     profession = models.CharField(max_length=100, default="Surveying")
-    email = models.EmailField()
+    email = models.EmailField(blank=True, default="")
     description = models.TextField(blank=True)
 
     def save(self, *args, **kwargs):
